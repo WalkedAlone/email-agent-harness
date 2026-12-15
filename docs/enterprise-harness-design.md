@@ -2,8 +2,8 @@
 
 > 版本：v1.0（单企业内部版，设计定稿）
 > 日期：2026-12-15
-> 状态：设计已定稿；开发资源安排已确认；准备进入 P0，本阶段不删除、不修改现有代码。
-> 工作目录：`assignment1-harness`（课程项目起点）
+> 状态：P0 清理与骨架已完成并推送 GitHub（commit `71862ed`）；准备进入 P1。
+> 工作目录：`assignment1-harness`（已从课程项目起点迁移为企业级项目结构）
 
 ---
 
@@ -1499,7 +1499,7 @@ enterprise-harness/
 | `cs329z_hw1/adapters.py`、`cardinal.py`、`data.py`、`show.py` | 删除/替换 | 课程评分与领域专用壳 |
 | `tests/`、`runs/`、课程数据、PDF、`assets/` | P0 清理 | 删除前先备份或初始化 Git |
 
-### 12.3 P0 清理清单（尚未执行）
+### 12.3 P0 清理清单（已执行，备份：`../assignment1-harness-backup-20261215.zip`）
 
 - 清理课程测试与运行产物：`tests/`、`runs/`、`.pytest_cache/`、`__pycache__/`、`.lm_cache/`
 - 清理课程数据：`data/emails/`、`data/emails.jsonl.gz`、`data/download.py`、`data/source.json`、`data/docs/`、`data/priority_rubric.md`
