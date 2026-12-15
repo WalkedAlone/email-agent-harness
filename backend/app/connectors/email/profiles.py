@@ -54,6 +54,39 @@ IMAP_PROFILES: dict[str, dict[str, Any]] = {
         "auth_mode": "password",
         "encodings": ["utf-8", "gb18030", "gbk"],
     },
+    "qq_personal": {
+        "display_name": "QQ 邮箱（个人）",
+        "imap_host": "imap.qq.com",
+        "imap_port": 993,
+        "imap_ssl": True,
+        "smtp_host": "smtp.qq.com",
+        "smtp_port": 465,
+        "smtp_ssl": True,
+        "auth_mode": "password",
+        "encodings": ["utf-8", "gb18030", "gbk"],
+    },
+    "netease_163_personal": {
+        "display_name": "网易 163 邮箱（个人）",
+        "imap_host": "imap.163.com",
+        "imap_port": 993,
+        "imap_ssl": True,
+        "smtp_host": "smtp.163.com",
+        "smtp_port": 465,
+        "smtp_ssl": True,
+        "auth_mode": "password",
+        "encodings": ["utf-8", "gb18030", "gbk"],
+    },
+    "netease_126_personal": {
+        "display_name": "网易 126 邮箱（个人）",
+        "imap_host": "imap.126.com",
+        "imap_port": 993,
+        "imap_ssl": True,
+        "smtp_host": "smtp.126.com",
+        "smtp_port": 465,
+        "smtp_ssl": True,
+        "auth_mode": "password",
+        "encodings": ["utf-8", "gb18030", "gbk"],
+    },
 }
 
 PROVIDER_META: dict[str, dict[str, Any]] = {
@@ -68,7 +101,7 @@ PROVIDER_META: dict[str, dict[str, Any]] = {
         "capabilities": {"sync": True, "send": False, "search": True},
     },
     "imap": {
-        "display_name": "IMAP / SMTP 企业邮箱",
+        "display_name": "IMAP / SMTP 邮箱（企业 / 私人）",
         "auth_type": "password",
         "capabilities": {"sync": True, "send": False, "search": False},
     },

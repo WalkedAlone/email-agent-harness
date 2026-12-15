@@ -17,6 +17,9 @@ export default function AccountsPage() {
   const [demoName, setDemoName] = useState("演示邮箱");
   const [imapEmail, setImapEmail] = useState("");
   const [imapProfile, setImapProfile] = useState("alibaba");
+  const [imapHost, setImapHost] = useState("");
+  const [imapPort, setImapPort] = useState("993");
+  const [imapSsl, setImapSsl] = useState(true);
   const [imapUsername, setImapUsername] = useState("");
   const [imapPassword, setImapPassword] = useState("");
   const [verifyConnection, setVerifyConnection] = useState(false);
@@ -67,6 +70,11 @@ export default function AccountsPage() {
     event.preventDefault();
     const token = getAccessToken();
     if (!token) return;
+    const isCustom = imapProfile === "__custom__";
+    if (isCustom && !imapHost.trim()) {
+      setMessage("请填写自定义 IMAP 服务器地址");
+      return;
+    }
     setBusyId("new");
     setMessage("");
     try {
@@ -74,7 +82,10 @@ export default function AccountsPage() {
         provider: "imap",
         email_address: imapEmail,
         display_name: imapEmail,
-        provider_profile: imapProfile,
+        provider_profile: isCustom ? undefined : imapProfile,
+        imap_host: isCustom ? imapHost.trim() : undefined,
+        imap_port: isCustom ? Number(imapPort) || 993 : undefined,
+        imap_ssl: isCustom ? imapSsl : undefined,
         username: imapUsername || undefined,
         password: imapPassword,
         verify_connection: verifyConnection,
@@ -212,9 +223,9 @@ export default function AccountsPage() {
       </div>
 
       <div className="harness-card" style={{ marginTop: 24 }}>
-        <h2>IMAP / SMTP 国内企业邮箱</h2>
+        <h2>IMAP / SMTP 邮箱（企业邮箱 / 私人邮箱）</h2>
         <p style={{ opacity: 0.75 }}>
-          使用授权码或应用专用密码绑定（凭证加密存储，不在接口返回中暴露）。
+          支持企业邮箱及 QQ、163、126 等私人邮箱。私人邮箱请使用邮箱设置中生成的授权码，不要填写登录密码；凭证加密存储，不在接口返回中暴露。
         </p>
         <form onSubmit={bindImap} style={{ display: "grid", gap: 12, maxWidth: 520 }}>
           <label>
@@ -238,13 +249,47 @@ export default function AccountsPage() {
                   {String(profile.display_name ?? profile.name)} ({String(profile.imap_host ?? "")})
                 </option>
               ))}
+              <option value="__custom__">自定义 IMAP 服务器</option>
             </select>
           </label>
+          {imapProfile === "__custom__" ? (
+            <>
+              <label>
+                IMAP 服务器
+                <input
+                  value={imapHost}
+                  onChange={(event) => setImapHost(event.target.value)}
+                  placeholder="例如 imap.qq.com"
+                  required
+                  style={{ display: "block", width: "100%", padding: 8, marginTop: 4 }}
+                />
+              </label>
+              <label>
+                IMAP 端口
+                <input
+                  type="number"
+                  value={imapPort}
+                  onChange={(event) => setImapPort(event.target.value)}
+                  required
+                  style={{ display: "block", width: "100%", padding: 8, marginTop: 4 }}
+                />
+              </label>
+              <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <input
+                  type="checkbox"
+                  checked={imapSsl}
+                  onChange={(event) => setImapSsl(event.target.checked)}
+                />
+                使用 SSL
+              </label>
+            </>
+          ) : null}
           <label>
             {t("username")}
             <input
               value={imapUsername}
               onChange={(event) => setImapUsername(event.target.value)}
+              placeholder="默认使用上面的邮箱地址"
               style={{ display: "block", width: "100%", padding: 8, marginTop: 4 }}
             />
           </label>

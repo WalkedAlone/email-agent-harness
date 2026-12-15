@@ -251,6 +251,44 @@ def test_mailbox_limit_and_imap_binding_without_network(client, db_session):
     assert "credentials_encrypted" not in account
     assert "auth-code-secret" not in str(account)
 
+    # Personal QQ mailbox preset and custom IMAP host binding.
+    qq_response = client.post(
+        "/api/v1/email/accounts",
+        headers=headers2,
+        json={
+            "provider": "imap",
+            "email_address": "dave@qq.com",
+            "display_name": "Personal QQ Mail",
+            "provider_profile": "qq_personal",
+            "password": "qq-auth-code-secret",
+            "verify_connection": False,
+        },
+    )
+    assert qq_response.status_code == 201, qq_response.text
+    qq_account = qq_response.json()
+    assert qq_account["provider_config"]["profile"] == "qq_personal"
+    assert qq_account["provider_config"]["imap_host"] == "imap.qq.com"
+    assert "qq-auth-code-secret" not in str(qq_account)
+
+    custom_response = client.post(
+        "/api/v1/email/accounts",
+        headers=headers2,
+        json={
+            "provider": "imap",
+            "email_address": "dave@custom-mail.example.com",
+            "display_name": "Custom IMAP",
+            "imap_host": "imap.custom-mail.example.com",
+            "imap_port": 993,
+            "imap_ssl": True,
+            "password": "custom-auth-code-secret",
+            "verify_connection": False,
+        },
+    )
+    assert custom_response.status_code == 201, custom_response.text
+    custom_account = custom_response.json()
+    assert custom_account["provider_config"]["imap_host"] == "imap.custom-mail.example.com"
+    assert custom_account["provider_config"]["imap_port"] == 993
+
 
 def test_email_profiles_endpoint(client, db_session):
     headers = _employee_headers(client, db_session, email="erin@example.com", username="erin")
@@ -258,4 +296,6 @@ def test_email_profiles_endpoint(client, db_session):
     assert response.status_code == 200
     providers = {item["provider"]: item for item in response.json()}
     assert {"mock", "gmail", "imap"} <= set(providers)
+    profile_names = {item["name"] for item in providers["imap"]["profiles"]}
+    assert {"qq_personal", "netease_163_personal", "netease_126_personal"} <= profile_names
     assert len(providers["imap"]["profiles"]) >= 4
