@@ -2,9 +2,9 @@
 
 企业内部使用的邮件智能体 Harness：员工可自行接入多个邮箱，通过公司默认模型（DeepSeek）或管理员允许的个人 BYOK 模型完成邮件分诊、摘要、搜索问答、草稿与确认发送等能力。
 
-> 当前阶段：**P0 已完成基础骨架**。详细设计见 [`docs/enterprise-harness-design.md`](docs/enterprise-harness-design.md)（v1.0 设计定稿）。
+> 当前阶段：**P1 已完成**（多邮箱接入、同步、统一收件箱、BM25 搜索、Model Gateway 与只读 AI）。详细设计见 [`docs/enterprise-harness-design.md`](docs/enterprise-harness-design.md)（v1.1 设计定稿）。
 >
-> P1 将实现：多邮箱接入（Gmail + 国内企业邮箱 IMAP/SMTP）、邮箱同步、统一收件箱、BM25 搜索、公司默认模型网关、只读 AI（分诊/摘要/搜索问答）。
+> P1 已支持：Mock 演示邮箱、Gmail OAuth 接入框架、国内企业邮箱 IMAP 接入、首次 90 天 + 增量同步、统一收件箱/线程视图、跨账号 BM25 搜索（含中文摘要）、AI 分诊/线程摘要/每日摘要/带引用搜索问答、DeepSeek/OpenAI 兼容模型网关、用量账本；前端员工端已提供邮箱账号、收件箱、线程详情、搜索问答和用量页面。
 
 ## 技术栈
 
@@ -131,6 +131,17 @@ Docker Compose 配置校验：
 ```bash
 docker compose -f deploy/docker-compose.yml config
 ```
+
+## P1 已实现能力（邮箱接入与只读 AI）
+
+- 邮箱账号：单用户最多 5 个邮箱（可配置），Mock 演示邮箱 / Gmail OAuth 框架 / 阿里、腾讯、网易、飞书 IMAP 配置档案；凭证加密存储且接口不回显
+- 同步：首次 90 天 + 游标增量同步、文件夹映射、`(account_id, provider_message_id)` 去重、线程重建、附件元数据、同步失败状态与审计
+- 统一收件箱：跨账号线程列表、按账号/未读/重要/附件/标签筛选、线程详情与附件列表
+- 搜索与问答：BM25 检索（支持中文 bigram）、`primary / selected / all` 账号范围、跨用户隔离、回答带邮件引用
+- 只读 AI：邮件分诊（urgent/normal/ignore + 理由 + 置信度）、线程摘要、每日摘要、搜索问答
+- Model Gateway：任务级路由（priority / summary / email_qa）、Mock 与 OpenAI 兼容（DeepSeek/OpenAI/本地网关）Provider、用量账本与月度统计
+- 员工端页面：登录/MFA/首次安全初始化、邮箱账号、统一收件箱、线程详情、搜索问答、用量统计；中英文界面基础
+- P1 真实环境接入前需要：DeepSeek API Key（`HARNESS_MODEL_API_KEY` 或 `DEEPSEEK_API_KEY`，当前默认 mock 模式可直接演示）、测试邮箱账号与 Gmail 项目资料
 
 ## P0 已实现能力
 

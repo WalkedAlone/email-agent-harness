@@ -1,8 +1,7 @@
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PYTHONUNBUFFERED=1
 
 WORKDIR /app
 
@@ -12,7 +11,7 @@ COPY backend/app /app/app
 COPY backend/migrations /app/migrations
 COPY backend/alembic.ini /app/alembic.ini
 
-RUN pip install . \
+RUN --mount=type=cache,target=/root/.cache/pip pip install . \
     && useradd --create-home --uid 10001 harness \
     && chown -R harness:harness /app
 

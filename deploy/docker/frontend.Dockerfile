@@ -11,7 +11,7 @@ COPY frontend/package.json frontend/package-lock.json frontend/tsconfig.base.jso
 COPY frontend/apps ./apps
 COPY frontend/packages ./packages
 
-RUN npm ci --no-audit --no-fund \
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund \
     && npm run build --workspace @harness/${APP}
 
 FROM node:24-alpine AS runner

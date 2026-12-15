@@ -1,31 +1,38 @@
 "use client";
 
-import { Button, SUPPORTED_LOCALES, t } from "@harness/ui";
+import { Button } from "@harness/ui";
 import Link from "next/link";
-import { useState } from "react";
+
+import { useI18n } from "@/lib/i18n";
 
 export default function HomePage() {
-  const [locale, setLocale] = useState<string>("zh-CN");
-  const toggleLocale = () => {
-    const index = SUPPORTED_LOCALES.indexOf(locale as (typeof SUPPORTED_LOCALES)[number]);
-    setLocale(SUPPORTED_LOCALES[(index + 1) % SUPPORTED_LOCALES.length] ?? "zh-CN");
-  };
+  const { t } = useI18n();
   return (
     <main>
       <div className="harness-card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16 }}>
-          <h1>{t(locale, "appName")}</h1>
-          <div style={{ display: "flex", gap: 8 }}>
-            <Button className="secondary" onClick={toggleLocale}>
-              {t(locale, "language")}: {locale}
-            </Button>
-            <Link href="/login">
-              <Button>{t(locale, "login")}</Button>
-            </Link>
-          </div>
+        <h1>{t("appName")}</h1>
+        <p>{t("welcome")}</p>
+        <p style={{ opacity: 0.75 }}>{t("devNotice")}</p>
+        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 20 }}>
+          <Link href="/inbox">
+            <Button>{t("navInbox")}</Button>
+          </Link>
+          <Link href="/accounts">
+            <Button className="secondary">{t("navAccounts")}</Button>
+          </Link>
+          <Link href="/search">
+            <Button className="secondary">{t("navSearch")}</Button>
+          </Link>
+          <Link href="/usage">
+            <Button className="secondary">{t("navUsage")}</Button>
+          </Link>
         </div>
-        <p>{t(locale, "welcome")}</p>
-        <p style={{ opacity: 0.7 }}>{t(locale, "devNotice")}</p>
+        <div style={{ marginTop: 28, lineHeight: 1.8 }}>
+          <div>• {t("navInbox")} / Unified inbox across bound mailboxes</div>
+          <div>• {t("navSearch")} / BM25 search + cited read-only AI answers</div>
+          <div>• {t("triage")} / urgent / normal / ignore</div>
+          <div>• {t("summary")} &amp; {t("digest")}</div>
+        </div>
       </div>
     </main>
   );

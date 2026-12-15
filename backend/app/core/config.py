@@ -56,6 +56,26 @@ class Settings(BaseSettings):
     mfa_issuer: str = "Enterprise Email Harness"
     default_model: str = "deepseek-chat"
     model_provider_mode: str = "mock"
+    priority_model: str | None = None
+    summary_model: str | None = None
+    email_qa_model: str | None = None
+    model_api_base: str = "https://api.deepseek.com/v1"
+    model_api_key: str | None = None
+    model_timeout_seconds: float = 60.0
+
+    # Email / P1
+    max_mailboxes_per_user: int = 5
+    initial_sync_days: int = 90
+    sync_page_limit: int = 100
+    email_body_excerpt_chars: int = 2000
+    user_monthly_input_token_limit: int = 1_000_000
+    user_monthly_output_token_limit: int = 200_000
+
+    # Gmail OAuth (test/prod projects configured by enterprise later)
+    gmail_client_id: str | None = None
+    gmail_client_secret: str | None = None
+    gmail_redirect_uri: str = "http://localhost:8000/api/v1/email/accounts/oauth/gmail/callback"
+    gmail_scopes: str = "https://www.googleapis.com/auth/gmail.readonly"
 
     @property
     def is_production(self) -> bool:
