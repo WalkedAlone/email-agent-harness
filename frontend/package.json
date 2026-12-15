@@ -1,0 +1,15 @@
+{
+  "name": "email-agent-harness-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:user": "npm run dev --workspace @harness/user-web",
+    "dev:admin": "npm run dev --workspace @harness/admin-web",
+    "build": "npm run build --workspace @harness/user-web && npm run build --workspace @harness/admin-web",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}

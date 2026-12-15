@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+backend/.venv/
+.venv/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Frontend
+frontend/node_modules/
+frontend/.next/
+frontend/apps/*/.next/
+frontend/apps/*/out/
+frontend/tsconfig.tsbuildinfo
+frontend/**/tsconfig.tsbuildinfo
+npm-debug.log*
+
+# Runtime data and local backups
+runs/
+data/emails/
+data/raw/
+*.sqlite
+*.sqlite3
+*.db
+*.log

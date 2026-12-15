@@ -1,1 +1,158 @@
-# email-agent-harness
+# Enterprise Email Agent Harness
+
+企业内部使用的邮件智能体 Harness：员工可自行接入多个邮箱，通过公司默认模型（DeepSeek）或管理员允许的个人 BYOK 模型完成邮件分诊、摘要、搜索问答、草稿与确认发送等能力。
+
+> 当前阶段：**P0 已完成基础骨架**。详细设计见 [`docs/enterprise-harness-design.md`](docs/enterprise-harness-design.md)（v1.0 设计定稿）。
+>
+> P1 将实现：多邮箱接入（Gmail + 国内企业邮箱 IMAP/SMTP）、邮箱同步、统一收件箱、BM25 搜索、公司默认模型网关、只读 AI（分诊/摘要/搜索问答）。
+
+## 技术栈
+
+- 后端：Python 3.12（本地兼容 3.11+）、FastAPI、Pydantic v2、SQLAlchemy 2、Alembic、PostgreSQL 16、Redis 7、MinIO
+- 前端：Next.js App Router、TypeScript、TanStack Query、中英文 i18n 基础框架
+- 部署：Docker Compose（开发主机 Windows 可使用 Docker Desktop / WSL2；生产为 x86_64 Linux）
+- 认证安全：本地账号 + 管理员邀请制、首次安装唯一管理员一次性密码、强制改密、强制 TOTP MFA、会话超时与刷新令牌轮换
+
+## 目录结构
+
+```text
+backend/
+  app/
+    api/v1/          # REST API
+    core/            # 配置、安全、日志、异常、类型、token、tokenizer
+    db/              # SQLAlchemy engine / session / Base
+    models/          # 用户、邀请、刷新令牌、审计、系统设置
+    schemas/         # Pydantic 模型
+    services/        # 认证、邀请、初始化、AI 能力参考实现
+    agent/           # 迁移后的 Runtime、工具协议、注册表、HITL
+    retrieval/       # 迁移后的 BM25 与文档检索
+    llm/             # Model Gateway 抽象（P0 使用 mock provider）
+    tools/sandbox/   # 参考沙箱实现（生产替换容器沙箱）
+    evals/           # 评测记录与检查脚手架
+  migrations/        # Alembic
+  tests/             # P0 单元/集成测试
+frontend/
+  apps/user-web/     # 员工端 Next.js
+  apps/admin-web/    # 企业管理后台 Next.js
+  packages/ui/       # 共享 UI 与 i18n 字典
+  packages/api-client/
+deploy/
+  docker-compose.yml
+  docker/            # 后端/前端 Dockerfile
+  scripts/           # dev-up.ps1 / dev-up.sh
+docs/
+  enterprise-harness-design.md
+```
+
+## 快速开始
+
+### 方式一：Docker Compose 一键启动（推荐）
+
+前置条件：Docker Engine / Docker Desktop（Windows 需启用 WSL2）。
+
+Windows PowerShell：
+
+```powershell
+Copy-Item .env.example .env
+.\deploy\scripts\dev-up.ps1
+```
+
+Linux / macOS：
+
+```bash
+cp .env.example .env
+bash deploy/scripts/dev-up.sh
+```
+
+服务地址：
+
+- 后端 API 文档：<http://localhost:8000/docs>
+- 员工端：<http://localhost:3000>
+- 管理后台：<http://localhost:3001>
+- MinIO Console：<http://localhost:9001>
+
+首次启动脚本会执行数据库迁移并输出唯一管理员的**一次性密码**（仅终端输出一次，不写入应用日志）。首次登录后必须修改密码并绑定 TOTP MFA（Google / Microsoft Authenticator）。
+
+如需手动初始化管理员：
+
+```bash
+docker compose -f deploy/docker-compose.yml exec backend python -m app.cli bootstrap-admin
+```
+
+一次性密码过期后，通过本地命令重置：
+
+```bash
+docker compose -f deploy/docker-compose.yml exec backend python -m app.cli reset-bootstrap-password
+```
+
+### 方式二：本地开发
+
+后端：
+
+```bash
+cd backend
+uv sync --extra dev
+# 若暂不启动 PostgreSQL，可先用 SQLite：
+#   export HARNESS_DATABASE_URL=sqlite+pysqlite:///./dev.db   (Windows PowerShell: $env:HARNESS_DATABASE_URL="sqlite+pysqlite:///./dev.db")
+uv run alembic upgrade head
+uv run python -m app.cli bootstrap-admin
+uv run uvicorn app.main:app --reload --port 8000
+```
+
+前端：
+
+```bash
+cd frontend
+npm install
+npm run dev:user    # http://localhost:3000
+npm run dev:admin   # http://localhost:3001
+```
+
+## 测试与检查
+
+后端：
+
+```bash
+cd backend
+uv run pytest -q
+uv run ruff check app tests
+```
+
+前端：
+
+```bash
+cd frontend
+npm run typecheck
+npm run build
+```
+
+Docker Compose 配置校验：
+
+```bash
+docker compose -f deploy/docker-compose.yml config
+```
+
+## P0 已实现能力
+
+- 课程文件清理与核心代码迁移（Runtime、工具协议/注册表、HITL、BM25/文档检索、Model Gateway 抽象、沙箱参考实现、评测记录与检查、AI 能力参考实现）
+- FastAPI 基础工程：配置分层、JSON 结构化日志、请求 ID、统一错误响应、安全响应头、CORS
+- 数据库模型与 Alembic 初始迁移
+- 安全初始化：唯一管理员、一次性随机密码（仅终端输出一次）、24 小时过期、强制改密、强制 TOTP MFA、过期本地重置
+- 本地账号登录、登录限流与失败锁定、访问/刷新令牌、刷新令牌轮换与撤销、会话空闲超时与最大时长
+- 管理员邀请制、接受邀请、用户启用/停用/角色更新、审计日志查询、系统状态查询
+- 员工端/管理后台 Next.js 基础页面（登录、接受邀请、中英文切换基础）
+- Docker Compose 开发环境与 Windows/Linux 一键启动脚本
+- 基础测试与 GitHub Actions CI
+
+## 后续阶段
+
+- **P1**：Gmail OAuth + 国内企业邮箱 IMAP/SMTP 多邮箱接入、90 天首次同步 + 增量同步、统一邮件模型、统一收件箱、跨账号 BM25 搜索、DeepSeek Model Gateway、分诊/摘要/搜索问答、基础审计与用量
+- **P2**：草稿与用户确认发送、Outbox、基础规则、附件解析与本地 OCR、日历/待办/会议提取、员工 BYOK、PII 脱敏、用量配额报表
+- **P3**：保留/删除/备份、审计与法律保全预留、MFA/会话策略加固、部署包、评测回归、性能压测与验收支持
+
+## 安全提醒
+
+- 不要将 `.env` 提交到仓库；生产环境必须更换 `HARNESS_SECRET_KEY` 和 `HARNESS_MASTER_KEY`
+- 一次性管理员密码仅通过本地终端输出，禁止写入日志、工单或聊天记录
+- 生产环境请使用 HTTPS 反向代理，并限制管理端口仅内网访问
+- 课程原始文件备份位于仓库外的 `assignment1-harness-backup-20261215.zip`
