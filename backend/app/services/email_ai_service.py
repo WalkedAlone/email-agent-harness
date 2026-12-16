@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.text import clean_snippet, clean_text
 from app.core.time import utc_now
 from app.models.email import EmailMessage
 from app.models.user import User
@@ -83,12 +84,12 @@ def _parse_triage(text: str) -> tuple[str, str, float | None]:
 def triage_message(db: Session, user: User, message_id: str) -> dict[str, Any]:
     settings = get_settings()
     message, account = email_query_service.get_message_owned(db, user, message_id)
-    body_excerpt = (message.body_text or "")[: settings.email_body_excerpt_chars]
+    body_excerpt = clean_text(message.body_text)[: settings.email_body_excerpt_chars]
     email_text = (
         f"From: {message.from_name} <{message.from_address}>\n"
         f"To: {', '.join(message.to_addresses or [])}\n"
         f"Sent: {message.sent_at.isoformat() if message.sent_at else ''}\n"
-        f"Subject: {message.subject}\n"
+        f"Subject: {clean_text(message.subject)}\n"
         f"Body:\n{body_excerpt}"
     )
     result = run_task(
@@ -130,12 +131,12 @@ def summarize_thread(db: Session, user: User, thread_id: str) -> dict[str, Any]:
     )
     blocks: list[str] = []
     for index, message in enumerate(messages, start=1):
-        body = (message.body_text or "")[:1500]
+        body = clean_text(message.body_text)[:1500]
         blocks.append(
             f"[{index}] message_id: {message.id}\n"
             f"From: {message.from_name} <{message.from_address}>\n"
             f"Date: {message.sent_at.isoformat() if message.sent_at else ''}\n"
-            f"Subject: {message.subject}\n"
+            f"Subject: {clean_text(message.subject)}\n"
             f"Body:\n{body}"
         )
     result = run_task(
@@ -200,10 +201,12 @@ def ask_email_question(
             continue
         messages_by_id[message.id] = message
         account_ids.add(message.account_id)
-        body = (message.body_text or message.snippet or "")[: settings.email_body_excerpt_chars]
+        body = clean_text(message.body_text or message.snippet or "")[
+            : settings.email_body_excerpt_chars
+        ]
         excerpts.append(
             f"[{index}] message_id: {message.id}\n"
-            f"Subject: {message.subject}\n"
+            f"Subject: {clean_snippet(message.subject, 500)}\n"
             f"From: {message.from_name} <{message.from_address}>\n"
             f"Date: {message.sent_at.isoformat() if message.sent_at else ''}\n"
             f"Excerpt: {body}"
@@ -294,11 +297,11 @@ def generate_digest(db: Session, user: User, payload: DigestRequest) -> dict[str
     ordered = sorted(messages, key=lambda message: message.sent_at or start)[:50]
     blocks: list[str] = []
     for index, message in enumerate(ordered, start=1):
-        body = (message.body_text or "")[:1000]
+        body = clean_text(message.body_text)[:1000]
         blocks.append(
             f"[{index}] message_id: {message.id}\n"
             f"From: {message.from_name} <{message.from_address}>\n"
-            f"Subject: {message.subject}\n"
+            f"Subject: {clean_text(message.subject)}\n"
             f"Time: {message.sent_at.isoformat() if message.sent_at else ''}\n"
             f"Body:\n{body}"
         )

@@ -3,9 +3,14 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE="$ROOT/deploy/docker-compose.yml"
+COMPOSE_ARGS=(compose)
+if [ -f "$ROOT/.env" ]; then
+  COMPOSE_ARGS+=(--env-file "$ROOT/.env")
+fi
+COMPOSE_ARGS+=(-f "$COMPOSE")
 
 echo "Starting email-agent-harness development stack..."
-docker compose -f "$COMPOSE" up -d --build
+docker "${COMPOSE_ARGS[@]}" up -d --build
 
 echo "Waiting for backend health..."
 for _ in $(seq 1 60); do
@@ -16,10 +21,10 @@ for _ in $(seq 1 60); do
 done
 curl -fsS http://localhost:8000/healthz >/dev/null
 
-STATUS="$(docker compose -f "$COMPOSE" exec -T backend python -m app.cli bootstrap-status 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
+STATUS="$(docker "${COMPOSE_ARGS[@]}" exec -T backend python -m app.cli bootstrap-status 2>/dev/null | tr -d '\r' | tail -n 1 || true)"
 if [ "$STATUS" != "completed" ]; then
   echo "Bootstrapping initial administrator (one-time password will be printed once):"
-  docker compose -f "$COMPOSE" exec -T backend python -m app.cli bootstrap-admin
+  docker "${COMPOSE_ARGS[@]}" exec -T backend python -m app.cli bootstrap-admin
 fi
 
 echo

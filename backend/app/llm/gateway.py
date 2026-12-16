@@ -51,6 +51,62 @@ class MockProvider:
         self.reply = reply
         self.calls: list[dict[str, Any]] = []
 
+    @staticmethod
+    def _extract_blocks(text: str) -> list[dict[str, str]]:
+        chunks = re.split(r"\n\s*\n(?=\[\d+\]\s*message_id:)", text)
+        blocks: list[dict[str, str]] = []
+        for chunk in chunks:
+            message_id = re.search(r"message_id:\s*([A-Za-z0-9_-]+)", chunk, flags=re.IGNORECASE)
+            if not message_id:
+                continue
+            subject = re.search(r"(?im)^Subject:\s*(.*)$", chunk)
+            sender = re.search(r"(?im)^From:\s*(.*)$", chunk)
+            sent_at = re.search(r"(?im)^(?:Date|Time):\s*(.*)$", chunk)
+            body = re.search(r"(?is)\n(?:Excerpt|Body):\s*(.*)$", chunk)
+            blocks.append(
+                {
+                    "message_id": message_id.group(1),
+                    "subject": subject.group(1).strip() if subject else "",
+                    "sender": sender.group(1).strip() if sender else "",
+                    "date": sent_at.group(1).strip() if sent_at else "",
+                    "body": " ".join(body.group(1).split()) if body else "",
+                }
+            )
+        return blocks
+
+    def _qa_reply(self, joined: str) -> str | None:
+        blocks = self._extract_blocks(joined)
+        if not blocks:
+            return None
+        question_match = re.search(r"(?im)^Question:\s*(.+)$", joined)
+        question = question_match.group(1).strip() if question_match else ""
+        chinese = bool(re.search(r"[\u4e00-\u9fff]", question))
+        lines = (
+            ["根据检索到的邮件，整理出以下相关信息："]
+            if chinese
+            else ["Based on the retrieved emails, here is what I found:"]
+        )
+        for index, block in enumerate(blocks[:3], start=1):
+            body = block["body"][:220].rstrip()
+            if len(block["body"]) > 220:
+                body += "..."
+            subject = block["subject"] or ("（无主题）" if chinese else "(no subject)")
+            date = block["date"][:10]
+            sender = block["sender"]
+            if chinese:
+                lines.append(f"{index}. 《{subject}》（{date}，{sender}）：{body} [{block['message_id']}]")
+            else:
+                lines.append(f'{index}. "{subject}" ({date}, {sender}): {body} [{block["message_id"]}]')
+        if chinese:
+            lines.append("以上内容仅根据检索到的邮件整理，请以原邮件为准。")
+            lines.append("（当前为本地演示模式；配置真实模型后可获得更完整的归纳式回答。）")
+        else:
+            lines.append("This summary is based only on the retrieved emails.")
+            lines.append(
+                "(Local demo mode; configure a real model provider for a synthesized answer.)"
+            )
+        return "\n".join(lines)
+
     def _default_reply(self, messages: Sequence[dict]) -> str:
         joined = "\n".join(str(m.get("content", "")) for m in messages)
         lowered = joined.lower()
@@ -61,9 +117,32 @@ class MockProvider:
                 "confidence: 0.70"
             )
         if "morning email digest" in lowered or "daily digest" in lowered:
+            blocks = self._extract_blocks(joined)
+            if blocks:
+                lines = ["Mock daily digest:"]
+                for block in blocks[:5]:
+                    subject = block["subject"] or "(no subject)"
+                    lines.append(f"- {subject} — {block['sender']}")
+                return "\n".join(lines)
             return "Mock daily digest: no urgent actions detected. Routine updates are summarized."
         if "thread summary" in lowered or "summarize the email thread" in lowered:
+            blocks = self._extract_blocks(joined)
+            if blocks:
+                subjects = "；".join(
+                    dict.fromkeys(block["subject"] for block in blocks if block["subject"])
+                )
+                senders = "、".join(
+                    dict.fromkeys(block["sender"] for block in blocks if block["sender"])
+                )
+                return (
+                    f"Mock thread summary: 共 {len(blocks)} 封邮件；主题：{subjects or '无主题'}；"
+                    f"参与者：{senders or '未知'}。"
+                )
             return "Mock thread summary: participants discussed the topic; no open blockers."
+        if "email excerpts:" in lowered or "question:" in lowered:
+            qa_reply = self._qa_reply(joined)
+            if qa_reply:
+                return qa_reply
         ids = re.findall(r"message_id:\s*([A-Za-z0-9_-]+)", joined, flags=re.IGNORECASE)
         if ids:
             citations = " ".join(f"[{item}]" for item in dict.fromkeys(ids[:3]))

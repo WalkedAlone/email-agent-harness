@@ -3,7 +3,7 @@ from __future__ import annotations
 import httpx
 
 from app.core.config import Settings
-from app.llm.gateway import OpenAICompatibleProvider, build_model_gateway
+from app.llm.gateway import MockProvider, OpenAICompatibleProvider, build_model_gateway
 
 
 def test_model_gateway_routes_tasks_from_settings():
@@ -23,6 +23,28 @@ def test_model_gateway_routes_tasks_from_settings():
     response = gateway.complete("priority", [{"role": "user", "content": "hi"}])
     assert response.model == "model-priority"
     assert response.text
+
+
+def test_mock_provider_qa_uses_retrieved_excerpts():
+    messages = [
+        {"role": "system", "content": "You answer questions using Email excerpts:"},
+        {
+            "role": "user",
+            "content": (
+                "Question: 哪些邮件有关实习面试\n\nEmail excerpts:\n\n"
+                "[1] message_id: msg-1\n"
+                "Subject: 面试邀请\n"
+                "From: HR <hr@example.com>\n"
+                "Date: 2026-11-24T15:40:00+00:00\n"
+                "Excerpt: 您好 请于 11 月 24 日 15:40 参加算法实习生视频面试。"
+            ),
+        },
+    ]
+    reply = MockProvider().complete(messages, model="deepseek-chat").text
+    assert "面试邀请" in reply
+    assert "msg-1" in reply
+    assert "Mock answer based on" not in reply
+    assert "算法实习生" in reply
 
 
 def test_openai_compatible_provider_parses_usage(monkeypatch):

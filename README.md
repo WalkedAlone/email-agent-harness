@@ -85,6 +85,16 @@ docker compose -f deploy/docker-compose.yml exec backend python -m app.cli boots
 docker compose -f deploy/docker-compose.yml exec backend python -m app.cli reset-bootstrap-password
 ```
 
+启用真实大模型（可选）：复制 `.env.example` 为根目录 `.env`，设置：
+
+```dotenv
+HARNESS_MODEL_PROVIDER_MODE=openai_compatible
+HARNESS_MODEL_API_KEY=sk-your-api-key
+HARNESS_DEFAULT_MODEL=deepseek-chat
+```
+
+然后重新运行 `.\deploy\scripts\dev-up.ps1`（脚本会自动加载根目录 `.env`）。未配置密钥时仍可使用本地 Mock 模型完成演示，Mock 模式会基于检索到的邮件生成抽取式回答。
+
 ### 方式二：本地开发
 
 后端：

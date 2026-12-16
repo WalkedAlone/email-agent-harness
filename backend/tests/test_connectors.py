@@ -60,6 +60,23 @@ def test_imap_raw_message_parsing_with_gbk_and_rfc2047():
     assert message.rfc_message_id == "abc-123@example.com"
 
 
+def test_imap_parser_cleans_html_entities_and_nbsp():
+    raw = (
+        "From: HR <hr@example.com>\r\n"
+        "To: alice@example.com\r\n"
+        "Subject: 面试邀请\r\n"
+        "Date: Tue, 24 Nov 2026 15:40:00 +0800\r\n"
+        "Content-Type: text/html; charset=utf-8\r\n\r\n"
+        "<html><body><p>洪智伟&nbsp;您好&amp;nbsp;请参加面试</p></body></html>"
+    ).encode()
+    message = parse_raw_message(raw, uid="7")
+    assert "洪智伟 您好" in message.body_text
+    assert "&nbsp;" not in message.body_text
+    assert "&amp;nbsp;" not in message.body_text
+    assert "&nbsp;" not in message.snippet
+    assert "洪智伟 您好" in message.snippet
+
+
 def test_mock_connector_paginates_and_finishes():
     connector = MockEmailConnector()
     context = AccountContext(account_id="acc", email_address="demo3@company.com")

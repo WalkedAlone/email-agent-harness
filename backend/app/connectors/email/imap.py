@@ -21,6 +21,7 @@ from app.connectors.email.base import (
     SyncPage,
     TransientError,
 )
+from app.core.text import clean_snippet, clean_text
 from app.core.time import ensure_utc, utc_now
 
 DEFAULT_CHARSETS = ["utf-8", "gb18030", "gbk", "big5", "latin-1"]
@@ -116,11 +117,10 @@ def _parse_date(value: str | None) -> Any:
         return None
 
 
-def _html_to_text(html: str) -> str:
-    text = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", html)
+def _html_to_text(html_content: str) -> str:
+    text = re.sub(r"(?is)<(script|style).*?>.*?</\1>", " ", html_content)
     text = re.sub(r"(?s)<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text)
-    return text.strip()
+    return clean_text(text)
 
 
 def parse_raw_message(
@@ -179,13 +179,13 @@ def parse_raw_message(
         charset = part.get_content_charset()
         decoded = decode_bytes(payload, [charset] if charset else all_charsets)
         if content_type == "text/plain" and not body_text:
-            body_text = decoded
+            body_text = clean_text(decoded)
         elif content_type == "text/html" and not body_html:
             body_html = decoded
 
     if not body_text and body_html:
         body_text = _html_to_text(body_html)
-    snippet = " ".join(body_text.split())[:240]
+    snippet = clean_snippet(body_text)
     sent_at = _parse_date(msg.get("Date")) or utc_now()
     provider_message_id = str(uid) if uid else (rfc_message_id or f"imap-{sent_at.timestamp()}")
     thread_key = (

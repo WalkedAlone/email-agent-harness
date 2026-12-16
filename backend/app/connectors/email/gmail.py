@@ -21,6 +21,7 @@ from app.connectors.email.base import (
 )
 from app.connectors.email.imap import decode_header_value
 from app.core.config import get_settings
+from app.core.text import clean_snippet, clean_text
 from app.core.time import utc_now
 
 GMAIL_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -151,6 +152,8 @@ def parse_gmail_message(data: dict[str, Any]) -> RawMessage:
     body_html = "\n".join(html_parts).strip()
     if not body_text and data.get("snippet"):
         body_text = str(data.get("snippet"))
+    if body_text:
+        body_text = clean_text(body_text)
     sent_at = utc_now()
     try:
         internal_ms = int(data.get("internalDate", 0))
@@ -187,7 +190,7 @@ def parse_gmail_message(data: dict[str, Any]) -> RawMessage:
         subject=decode_header_value(headers.get("subject", "")),
         body_text=body_text,
         body_html=body_html,
-        snippet=str(data.get("snippet", ""))[:240],
+        snippet=clean_snippet(str(data.get("snippet", "")) or body_text, 240),
         sent_at=sent_at,
         received_at=sent_at,
         rfc_message_id=rfc_message_id,

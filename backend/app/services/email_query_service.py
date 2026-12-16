@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppError, NotFoundError
+from app.core.text import clean_snippet, clean_text
 from app.core.time import ensure_utc
 from app.models.email import Attachment, EmailAccount, EmailMessage, EmailThread, MailboxFolder
 from app.models.user import User
@@ -27,8 +28,8 @@ def _message_summary(message: EmailMessage, account_email: str | None) -> dict[s
         "from_address": message.from_address,
         "from_name": message.from_name,
         "to_addresses": list(message.to_addresses or []),
-        "subject": message.subject,
-        "snippet": message.snippet,
+        "subject": clean_snippet(message.subject, 500),
+        "snippet": clean_snippet(message.snippet, 240),
         "sent_at": message.sent_at,
         "is_read": message.is_read,
         "is_important": message.is_important,
@@ -51,7 +52,7 @@ def _message_detail(
         {
             "cc_addresses": list(message.cc_addresses or []),
             "bcc_addresses": list(message.bcc_addresses or []),
-            "body_text": message.body_text,
+            "body_text": clean_text(message.body_text),
             "body_html": message.body_html,
             "rfc_message_id": message.rfc_message_id,
             "in_reply_to": message.in_reply_to,
@@ -375,11 +376,11 @@ def _candidate_messages(
 def _message_document(message: EmailMessage) -> str:
     return "\n".join(
         [
-            message.subject or "",
+            clean_text(message.subject),
             message.from_address or "",
-            message.from_name or "",
-            message.snippet or "",
-            message.body_text or "",
+            clean_text(message.from_name),
+            clean_text(message.snippet),
+            clean_text(message.body_text),
         ]
     )
 
@@ -433,10 +434,7 @@ def search_messages(
             continue
         message = messages[message_index]
         account = account_by_id.get(message.account_id)
-        snippet = (
-            message.snippet
-            or " ".join((message.body_text or "").split())[:240]
-        )
+        snippet = clean_snippet(message.snippet or message.body_text, 240)
         citation = f"/inbox/thread/{message.thread_id}?message={message.id}"
         results.append(
             {

@@ -5,13 +5,18 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Compose = Join-Path $Root "deploy\docker-compose.yml"
+$EnvFile = Join-Path $Root ".env"
 
 Write-Host "Starting email-agent-harness development stack..."
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
     throw "Docker is required. On Windows install Docker Desktop with WSL2 enabled."
 }
 
-$argsList = @("compose", "-f", $Compose, "up", "-d")
+$composeArgs = @("compose")
+if (Test-Path $EnvFile) { $composeArgs += @("--env-file", $EnvFile) }
+$composeArgs += @("-f", $Compose)
+
+$argsList = $composeArgs + @("up", "-d")
 if (-not $SkipBuild) { $argsList += "--build" }
 & docker @argsList
 if ($LASTEXITCODE -ne 0) { throw "docker compose up failed" }
@@ -29,10 +34,10 @@ for ($i = 0; $i -lt 60; $i++) {
 if (-not $ok) { throw "Backend did not become healthy in time. Check: docker compose -f deploy/docker-compose.yml logs backend" }
 
 Write-Host "Checking administrator bootstrap..."
-$status = (& docker compose -f $Compose exec -T backend python -m app.cli bootstrap-status 2>$null | Out-String).Trim()
+$status = (& docker @composeArgs exec -T backend python -m app.cli bootstrap-status 2>$null | Out-String).Trim()
 if ($status -ne "completed") {
     Write-Host "Bootstrapping initial administrator (one-time password will be printed once):"
-    & docker compose -f $Compose exec -T backend python -m app.cli bootstrap-admin
+    & docker @composeArgs exec -T backend python -m app.cli bootstrap-admin
 }
 
 Write-Host ""
