@@ -556,6 +556,13 @@ export class ApiClient {
     return this.get(`/api/v1/email/folders${queryString({ account_ids: accountIds })}`, token);
   }
 
+  messages(
+    token: string,
+    params?: { limit?: number; unread?: boolean; has_attachments?: boolean },
+  ): Promise<MessageSummary[]> {
+    return this.get(`/api/v1/email/messages${queryString(params)}`, token);
+  }
+
   threads(
     token: string,
     params?: {

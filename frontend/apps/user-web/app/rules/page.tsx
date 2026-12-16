@@ -1,6 +1,11 @@
 "use client";
 
-import { createApiClient, type AutomationRule, type RulePreview } from "@harness/api-client";
+import {
+  createApiClient,
+  type AutomationRule,
+  type MessageSummary,
+  type RulePreview,
+} from "@harness/api-client";
 import { Button } from "@harness/ui";
 import { useEffect, useState } from "react";
 
@@ -10,6 +15,7 @@ import { getAccessToken, requireAccessToken } from "@/lib/session";
 export default function RulesPage() {
   const { t } = useI18n();
   const [rules, setRules] = useState<AutomationRule[]>([]);
+  const [recentMessages, setRecentMessages] = useState<MessageSummary[]>([]);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [subjectContains, setSubjectContains] = useState("");
@@ -30,9 +36,15 @@ export default function RulesPage() {
     const token = requireAccessToken();
     if (!token) return;
     try {
-      const list = await createApiClient().rules(token);
+      const client = createApiClient();
+      const [list, messages] = await Promise.all([
+        client.rules(token),
+        client.messages(token, { limit: 50 }).catch(() => []),
+      ]);
       setRules(list);
+      setRecentMessages(messages);
       if (!previewRuleId && list.length > 0) setPreviewRuleId(list[0].id);
+      if (!previewMessageId && messages.length > 0) setPreviewMessageId(messages[0].id);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : t("loadFailed"));
     }
@@ -221,7 +233,7 @@ export default function RulesPage() {
       <div className="harness-card" style={{ marginTop: 20 }}>
         <h2>规则 Dry-run 预览</h2>
         <p style={{ fontSize: 12, opacity: 0.7 }}>
-          输入一条邮件 ID 可预览规则是否命中以及会执行的动作，不会修改任何邮件。
+          选择一条邮件可预览规则是否命中以及会执行的动作，不会修改任何邮件。
         </p>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "end" }}>
           <label>
@@ -235,8 +247,19 @@ export default function RulesPage() {
             </select>
           </label>
           <label>
-            邮件 ID
-            <input value={previewMessageId} onChange={(e) => setPreviewMessageId(e.target.value)} style={{ display: "block", padding: 8, marginTop: 4 }} />
+            邮件
+            <select
+              value={previewMessageId}
+              onChange={(e) => setPreviewMessageId(e.target.value)}
+              style={{ display: "block", padding: 8, marginTop: 4, minWidth: 280 }}
+            >
+              {recentMessages.length === 0 ? <option value="">暂无邮件</option> : null}
+              {recentMessages.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.subject || "(无主题)"} — {item.from_address}
+                </option>
+              ))}
+            </select>
           </label>
           <Button onClick={() => void runPreview()} disabled={busy || !previewRuleId}>
             预览
