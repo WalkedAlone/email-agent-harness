@@ -239,7 +239,7 @@ function queryString(params?: Record<string, unknown>): string {
 export class ApiClient {
   constructor(private readonly baseUrl: string) {}
 
-  async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  private async fetchJson(path: string, init: RequestInit): Promise<{ response: Response; body: Record<string, unknown> }> {
     const response = await fetch(`${this.baseUrl}${path}`, {
       ...init,
       headers: {
@@ -248,10 +248,60 @@ export class ApiClient {
       },
     });
     const text = await response.text();
-    const body = text ? JSON.parse(text) : {};
+    let body: Record<string, unknown> = {};
+    if (text) {
+      try {
+        body = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        body = { message: text };
+      }
+    }
+    return { response, body };
+  }
+
+  async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    let { response, body } = await this.fetchJson(path, init);
+    // Access tokens are short lived. Use the stored refresh token once so an
+    // expired session does not silently break page data loads.
+    if (response.status === 401 && typeof window !== "undefined") {
+      const refreshToken = window.localStorage.getItem("harness_refresh_token");
+      if (refreshToken) {
+        try {
+          const refreshed = await this.fetchJson("/api/v1/auth/refresh", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refresh_token: refreshToken }),
+          });
+          const accessToken = refreshed.body.access_token;
+          if (refreshed.response.ok && typeof accessToken === "string") {
+            window.localStorage.setItem("harness_access_token", accessToken);
+            const rotated = refreshed.body.refresh_token;
+            if (typeof rotated === "string") {
+              window.localStorage.setItem("harness_refresh_token", rotated);
+            }
+            const retryInit: RequestInit = {
+              ...init,
+              headers: {
+                ...(init.headers ?? {}),
+                Authorization: `Bearer ${accessToken}`,
+              },
+            };
+            ({ response, body } = await this.fetchJson(path, retryInit));
+          }
+        } catch {
+          // Fall through to the original error handling below.
+        }
+      }
+    }
     if (!response.ok) {
       const error = body?.error as ApiError | undefined;
-      throw new Error(error?.message ?? `Request failed: ${response.status}`);
+      const apiError = new Error(error?.message ?? `Request failed: ${response.status}`) as Error & {
+        status?: number;
+        code?: string;
+      };
+      apiError.status = response.status;
+      apiError.code = error?.code;
+      throw apiError;
     }
     return body as T;
   }

@@ -5,7 +5,7 @@ import { Button } from "@harness/ui";
 import { useEffect, useState } from "react";
 
 import { useI18n } from "@/lib/i18n";
-import { getAccessToken, requireAccessToken } from "@/lib/session";
+import { clearTokens, getAccessToken, requireAccessToken } from "@/lib/session";
 
 export default function AccountsPage() {
   const { t } = useI18n();
@@ -27,15 +27,25 @@ export default function AccountsPage() {
   async function load() {
     const token = requireAccessToken();
     if (!token) return;
+    const client = createApiClient();
     try {
-      const client = createApiClient();
-      const [accountList, providerList] = await Promise.all([
-        client.accounts(token),
-        client.providers(token),
-      ]);
-      setAccounts(accountList);
+      // Provider profiles do not depend on the account list, so load them
+      // independently and never leave the dropdown with only the custom option.
+      const providerList = await client.providers(token);
       setProviders(providerList);
     } catch (error) {
+      setMessage(error instanceof Error ? error.message : t("loadFailed"));
+    }
+    try {
+      const accountList = await client.accounts(token);
+      setAccounts(accountList);
+    } catch (error) {
+      const status = (error as Error & { status?: number }).status;
+      if (status === 401) {
+        clearTokens();
+        window.location.href = "/login";
+        return;
+      }
       setMessage(error instanceof Error ? error.message : t("loadFailed"));
     }
   }
