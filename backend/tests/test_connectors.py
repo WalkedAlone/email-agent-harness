@@ -4,7 +4,7 @@ import base64
 from datetime import timedelta
 
 from app.connectors.email.base import AccountContext, FolderInfo
-from app.connectors.email.imap import parse_raw_message
+from app.connectors.email.imap import ImapConnector, parse_raw_message
 from app.connectors.email.mock import MockEmailConnector
 from app.connectors.email.profiles import resolve_imap_config
 from app.core.time import utc_now
@@ -80,6 +80,45 @@ def test_mock_connector_paginates_and_finishes():
     assert len(seen) == len(set(seen)) == 8
     done_page = connector.sync(context, inbox, cursor, limit=3)
     assert done_page.messages == []
+
+
+def test_imap_connector_sends_client_id_before_selecting_inbox(monkeypatch):
+    class FakeImap:
+        def __init__(self):
+            self.calls: list[tuple] = []
+
+        def login(self, username, password):
+            self.calls.append(("login", username, password))
+            return ("OK", [b"Logged in"])
+
+        def xatom(self, name, *args):
+            self.calls.append((name.upper(), *args))
+            return ("OK", [b"ID completed"])
+
+        def select(self, mailbox="INBOX", readonly=False):
+            self.calls.append(("select", mailbox, readonly))
+            return ("OK", [b"1"])
+
+        def logout(self):
+            self.calls.append(("logout",))
+
+    fake = FakeImap()
+    monkeypatch.setattr(
+        "app.connectors.email.imap.imaplib.IMAP4_SSL",
+        lambda **kwargs: fake,
+    )
+    connector = ImapConnector(resolve_imap_config("netease_163_personal"))
+    context = AccountContext(
+        account_id="acc",
+        email_address="dave@163.com",
+        credentials={"username": "dave@163.com", "password": "auth-code"},
+    )
+    connector.test_connection(context)
+    names = [call[0] for call in fake.calls]
+    assert names == ["login", "ID", "select", "logout"]
+    assert fake.calls[0] == ("login", "dave@163.com", "auth-code")
+    assert fake.calls[1][1].startswith("(")
+    assert fake.calls[2] == ("select", "INBOX", True)
 
 
 def test_imap_profile_resolution_and_overrides():

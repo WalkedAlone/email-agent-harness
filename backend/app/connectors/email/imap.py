@@ -248,10 +248,38 @@ def _role_from_folder(name: str, flags: list[str]) -> str:
 
 class ImapConnector:
     provider = "imap"
+    client_id = '("name" "EmailAgentHarness" "version" "0.1.0" "vendor" "EmailAgentHarness")'
 
     def __init__(self, profile_config: dict[str, Any]) -> None:
         self.config = dict(profile_config)
         self.charsets = [str(item) for item in self.config.get("encodings", [])] or DEFAULT_CHARSETS
+
+    def _send_client_id(self, client: imaplib.IMAP4) -> None:
+        """Send RFC 2971 ID; 163/126 reject folder selection with Unsafe Login otherwise."""
+        try:
+            client.xatom("ID", self.client_id)
+        except Exception:
+            # Servers that do not implement ID may reject the command; ignore.
+            pass
+
+    def _select_folder(
+        self, client: imaplib.IMAP4, mailbox: str, *, readonly: bool = True
+    ) -> tuple[str, list[Any]]:
+        typ, data = client.select(mailbox, readonly=readonly)
+        if typ != "OK" and readonly:
+            # Some providers reject EXAMINE; fall back to SELECT.
+            typ, data = client.select(mailbox, readonly=False)
+        return str(typ), list(data or [])
+
+    @staticmethod
+    def _response_text(data: list[Any]) -> str:
+        parts: list[str] = []
+        for item in data or []:
+            if isinstance(item, bytes):
+                parts.append(item.decode("utf-8", errors="replace"))
+            elif item is not None:
+                parts.append(str(item))
+        return " ".join(parts).strip()
 
     def capabilities(self) -> dict[str, Any]:
         return {
@@ -283,6 +311,7 @@ class ImapConnector:
             else:
                 client = imaplib.IMAP4(host=host, port=port, timeout=30)
             client.login(username, password)
+            self._send_client_id(client)
             return client
         except imaplib.IMAP4.error as exc:
             text = str(exc).lower()
@@ -295,9 +324,12 @@ class ImapConnector:
     def test_connection(self, context: AccountContext) -> None:
         client = self._connect(context)
         try:
-            typ, _data = client.select("INBOX", readonly=True)
+            typ, data = self._select_folder(client, "INBOX", readonly=True)
             if typ != "OK":
-                raise PermanentError("IMAP INBOX selection failed.")
+                detail = self._response_text(data)
+                raise PermanentError(
+                    f"IMAP INBOX selection failed{': ' + detail if detail else '.'}"
+                )
         finally:
             self._close(client)
 
@@ -350,9 +382,14 @@ class ImapConnector:
     ) -> SyncPage:
         client = self._connect(context)
         try:
-            typ, _data = client.select(f'"{folder.provider_folder_id}"', readonly=True)
+            typ, data = self._select_folder(
+                client, f'"{folder.provider_folder_id}"', readonly=True
+            )
             if typ != "OK":
-                raise PermanentError(f"Could not select IMAP folder {folder.name!r}.")
+                detail = self._response_text(data)
+                raise PermanentError(
+                    f"Could not select IMAP folder {folder.name!r}{': ' + detail if detail else '.'}"
+                )
             current_uid_validity = uid_validity
             try:
                 _typ, uid_validity_data = client.response("UIDVALIDITY")
