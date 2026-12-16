@@ -75,8 +75,18 @@ services:
       HARNESS_LOG_LEVEL: INFO
       HARNESS_MODEL_PROVIDER_MODE: ${HARNESS_MODEL_PROVIDER_MODE:-mock}
       HARNESS_DEFAULT_MODEL: ${HARNESS_DEFAULT_MODEL:-deepseek-chat}
+      HARNESS_DRAFT_MODEL: ${HARNESS_DRAFT_MODEL:-}
+      HARNESS_EXTRACTION_MODEL: ${HARNESS_EXTRACTION_MODEL:-}
       HARNESS_MODEL_API_BASE: ${HARNESS_MODEL_API_BASE:-https://api.deepseek.com/v1}
       HARNESS_MODEL_API_KEY: ${HARNESS_MODEL_API_KEY:-}
+      HARNESS_ALLOW_EXTERNAL_MODELS: ${HARNESS_ALLOW_EXTERNAL_MODELS:-true}
+      HARNESS_BYOK_ENABLED: ${HARNESS_BYOK_ENABLED:-true}
+      HARNESS_PII_MASKING_ENABLED: ${HARNESS_PII_MASKING_ENABLED:-true}
+      HARNESS_ALLOW_ATTACHMENT_FULL_TEXT: ${HARNESS_ALLOW_ATTACHMENT_FULL_TEXT:-false}
+      HARNESS_OCR_ENABLED: ${HARNESS_OCR_ENABLED:-true}
+      HARNESS_OCR_SERVICE_URL: ${HARNESS_OCR_SERVICE_URL:-}
+      HARNESS_OCR_DAILY_PAGE_LIMIT: ${HARNESS_OCR_DAILY_PAGE_LIMIT:-100}
+      HARNESS_USER_DAILY_SEND_LIMIT: ${HARNESS_USER_DAILY_SEND_LIMIT:-100}
       HARNESS_GMAIL_CLIENT_ID: ${HARNESS_GMAIL_CLIENT_ID:-}
       HARNESS_GMAIL_CLIENT_SECRET: ${HARNESS_GMAIL_CLIENT_SECRET:-}
       HARNESS_GMAIL_REDIRECT_URI: ${HARNESS_GMAIL_REDIRECT_URI:-http://localhost:8000/api/v1/email/accounts/oauth/gmail/callback}
@@ -89,6 +99,18 @@ services:
         condition: service_healthy
       minio:
         condition: service_started
+    restart: unless-stopped
+
+  # Optional local OCR service (Tesseract with chi_sim+eng).
+  # Start with: docker compose -f deploy/docker-compose.yml --profile ocr up -d
+  # Then set HARNESS_OCR_SERVICE_URL=http://ocr:8080 in .env.
+  ocr:
+    profiles: ["ocr"]
+    build:
+      context: ..
+      dockerfile: deploy/docker/ocr.Dockerfile
+    ports:
+      - "8080:8080"
     restart: unless-stopped
 
   user-web:

@@ -81,6 +81,9 @@ class AttachmentResponse(BaseModel):
     size_bytes: int
     scan_status: str
     extraction_status: str
+    page_count: int = 0
+    extracted_text: str | None = None
+    extraction_error: str | None = None
 
 
 class MessageSummaryResponse(BaseModel):
@@ -270,10 +273,14 @@ class UsageResponse(BaseModel):
     total_tokens: int
     calls: int
     cost_usd: float
+    ocr_pages: int = 0
     input_token_limit: int
     output_token_limit: int
+    input_quota_level: str = "ok"
+    output_quota_level: str = "ok"
     by_task: list[dict[str, Any]] = []
     by_model: list[dict[str, Any]] = []
+    by_source: list[dict[str, Any]] = []
 
 
 class EmailProviderInfo(BaseModel):

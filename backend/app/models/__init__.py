@@ -11,6 +11,17 @@ from app.models.email import (
     MailboxFolder,
     SyncCursor,
 )
+from app.models.p2 import (
+    AutomationRule,
+    EmailDraft,
+    ExtractedEvent,
+    ExtractedTask,
+    ModelCredential,
+    Notification,
+    OutboxItem,
+    RuleRun,
+    UserModelSetting,
+)
 from app.models.system import SystemSetting
 from app.models.usage import UsageLedger
 from app.models.user import User
@@ -18,16 +29,25 @@ from app.models.user import User
 __all__ = [
     "Attachment",
     "AuditLog",
+    "AutomationRule",
     "Base",
     "BootstrapState",
     "EmailAccount",
+    "EmailDraft",
     "EmailMessage",
     "EmailThread",
+    "ExtractedEvent",
+    "ExtractedTask",
     "Invite",
     "MailboxFolder",
+    "ModelCredential",
+    "Notification",
+    "OutboxItem",
     "RefreshToken",
+    "RuleRun",
     "SyncCursor",
     "SystemSetting",
     "UsageLedger",
     "User",
+    "UserModelSetting",
 ]

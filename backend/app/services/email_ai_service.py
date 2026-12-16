@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.text import clean_snippet, clean_text
 from app.core.time import utc_now
-from app.models.email import EmailMessage
+from app.models.email import Attachment, EmailMessage
 from app.models.user import User
 from app.schemas.email import AskRequest, DigestRequest
 from app.services import email_query_service
@@ -195,6 +195,15 @@ def ask_email_question(
     excerpts: list[str] = []
     messages_by_id: dict[str, EmailMessage] = {}
     account_ids: set[str] = set()
+    allow_attachment_text = False
+    try:
+        from app.services import model_credential_service
+
+        allow_attachment_text = bool(
+            model_credential_service.get_model_policy(db).get("allow_attachment_full_text")
+        )
+    except Exception:  # noqa: BLE001
+        allow_attachment_text = False
     for index, item in enumerate(results, start=1):
         message = db.get(EmailMessage, item["message_id"])
         if message is None:
@@ -204,6 +213,19 @@ def ask_email_question(
         body = clean_text(message.body_text or message.snippet or "")[
             : settings.email_body_excerpt_chars
         ]
+        if allow_attachment_text:
+            attachment_texts = [
+                clean_text(text)[:1500]
+                for text in db.scalars(
+                    select(Attachment.extracted_text).where(
+                        Attachment.message_id == message.id,
+                        Attachment.extracted_text.is_not(None),
+                    )
+                ).all()
+                if text
+            ]
+            if attachment_texts:
+                body += "\n\n附件内容：\n" + "\n\n".join(attachment_texts)
         excerpts.append(
             f"[{index}] message_id: {message.id}\n"
             f"Subject: {clean_snippet(message.subject, 500)}\n"

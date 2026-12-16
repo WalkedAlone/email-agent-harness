@@ -20,3 +20,11 @@ def get_usage(
     db: Session = Depends(get_db),
 ) -> UsageResponse:
     return UsageResponse(**usage_service.usage_summary(db, user))
+
+
+@router.get("/report")
+def get_usage_report(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    return usage_service.usage_report(db, user)

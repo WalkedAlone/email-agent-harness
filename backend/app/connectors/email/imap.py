@@ -5,10 +5,12 @@ from __future__ import annotations
 import email
 import imaplib
 import re
+import smtplib
 import ssl
 from datetime import UTC, timedelta
 from email.header import decode_header
-from email.utils import getaddresses, parsedate_to_datetime
+from email.message import EmailMessage as MimeEmailMessage
+from email.utils import formataddr, getaddresses, make_msgid, parsedate_to_datetime
 from typing import Any
 
 from app.connectors.email.base import (
@@ -16,10 +18,13 @@ from app.connectors.email.base import (
     AttachmentInfo,
     AuthExpiredError,
     FolderInfo,
+    OutgoingMessage,
     PermanentError,
     RawMessage,
+    SendResult,
     SyncPage,
     TransientError,
+    UnsupportedCapabilityError,
 )
 from app.core.text import clean_snippet, clean_text
 from app.core.time import ensure_utc, utc_now
@@ -168,6 +173,7 @@ def parse_raw_message(
                     mime_type=part.get_content_type() or "application/octet-stream",
                     size_bytes=len(payload),
                     sha256=None,
+                    content=payload,
                 )
             )
             continue
@@ -284,11 +290,65 @@ class ImapConnector:
     def capabilities(self) -> dict[str, Any]:
         return {
             "sync": True,
-            "send": False,
+            "send": bool(self.config.get("smtp_host")),
             "search": False,
             "attachments_metadata": True,
             "idle": bool(self.config.get("idle", False)),
         }
+
+    def send(self, context: AccountContext, message: OutgoingMessage) -> SendResult:
+        smtp_host = self.config.get("smtp_host")
+        if not smtp_host:
+            raise UnsupportedCapabilityError("SMTP is not configured for this mailbox.")
+        username = context.credentials.get("username") or context.email_address
+        password = context.credentials.get("password") or context.credentials.get("auth_code")
+        if not password:
+            raise AuthExpiredError("Mailbox authorization code/password is missing.")
+        smtp_port = int(self.config.get("smtp_port", 465))
+        use_ssl = bool(self.config.get("smtp_ssl", True))
+        mime = MimeEmailMessage()
+        mime["From"] = formataddr((context.email_address, context.email_address))
+        mime["To"] = ", ".join(message.to_addresses)
+        if message.cc_addresses:
+            mime["Cc"] = ", ".join(message.cc_addresses)
+        if message.bcc_addresses:
+            mime["Bcc"] = ", ".join(message.bcc_addresses)
+        mime["Subject"] = message.subject
+        message_id = make_msgid()
+        mime["Message-ID"] = message_id
+        if message.in_reply_to:
+            mime["In-Reply-To"] = f"<{message.in_reply_to.strip('<>')}>"
+        if message.references:
+            mime["References"] = " ".join(f"<{ref.strip('<>')}>" for ref in message.references)
+        mime.set_content(message.body_text or "")
+        if message.body_html:
+            mime.add_alternative(message.body_html, subtype="html")
+        recipients = [*message.to_addresses, *message.cc_addresses, *message.bcc_addresses]
+        try:
+            if use_ssl:
+                server: smtplib.SMTP = smtplib.SMTP_SSL(
+                    smtp_host,
+                    smtp_port,
+                    timeout=30,
+                    context=ssl.create_default_context(),
+                )
+            else:
+                server = smtplib.SMTP(smtp_host, smtp_port, timeout=30)
+                try:
+                    server.ehlo()
+                    if server.has_extn("starttls"):
+                        server.starttls(context=ssl.create_default_context())
+                        server.ehlo()
+                except smtplib.SMTPException:
+                    pass
+            server.login(username, password)
+            server.send_message(mime, from_addr=context.email_address, to_addrs=recipients)
+            server.quit()
+        except smtplib.SMTPAuthenticationError as exc:
+            raise AuthExpiredError("SMTP authentication failed; please re-authorize this mailbox.") from exc
+        except (smtplib.SMTPException, OSError) as exc:
+            raise TransientError(f"SMTP send failed: {exc}") from exc
+        return SendResult(provider_message_id=message_id)
 
     def _connect(self, context: AccountContext) -> imaplib.IMAP4:
         host = self.config.get("imap_host")

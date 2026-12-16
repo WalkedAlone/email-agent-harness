@@ -3,7 +3,7 @@
 import { createApiClient, type ThreadDetail } from "@harness/api-client";
 import { Button } from "@harness/ui";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { useI18n } from "@/lib/i18n";
@@ -11,12 +11,16 @@ import { getAccessToken, requireAccessToken } from "@/lib/session";
 
 export default function ThreadDetailPage() {
   const { t } = useI18n();
+  const router = useRouter();
   const params = useParams();
   const threadId = String(params?.id ?? "");
   const [detail, setDetail] = useState<ThreadDetail | null>(null);
   const [message, setMessage] = useState("");
   const [summaryBusy, setSummaryBusy] = useState(false);
   const [triageBusyId, setTriageBusyId] = useState<string | null>(null);
+  const [draftBusyId, setDraftBusyId] = useState<string | null>(null);
+  const [extractBusyId, setExtractBusyId] = useState<string | null>(null);
+  const [attachmentBusyId, setAttachmentBusyId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const token = requireAccessToken();
@@ -41,7 +45,9 @@ export default function ThreadDetailPage() {
     setMessage("");
     try {
       const result = await createApiClient().summarizeThread(token, threadId);
-      if (detail) setDetail({ ...detail, summary: result.summary, summary_updated_at: result.updated_at });
+      if (detail) {
+        setDetail({ ...detail, summary: result.summary, summary_updated_at: result.updated_at });
+      }
       setMessage(t("operationSuccess"));
     } catch (error) {
       setMessage(error instanceof Error ? error.message : t("loadFailed"));
@@ -65,12 +71,68 @@ export default function ThreadDetailPage() {
     }
   }
 
+  async function generateReply(messageId: string) {
+    const token = getAccessToken();
+    if (!token) return;
+    setDraftBusyId(messageId);
+    setMessage("");
+    try {
+      const draft = await createApiClient().createDraft(token, {
+        mode: "reply",
+        source_message_id: messageId,
+        generate_with_ai: true,
+      });
+      router.push(`/drafts?draft=${draft.id}`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : t("loadFailed"));
+    } finally {
+      setDraftBusyId(null);
+    }
+  }
+
+  async function extractFromMessage(messageId: string) {
+    const token = getAccessToken();
+    if (!token) return;
+    setExtractBusyId(messageId);
+    setMessage("");
+    try {
+      const result = await createApiClient().extractMessage(token, messageId);
+      setMessage(
+        `已提取 ${result.tasks.length} 个待办、${result.events.length} 个日程候选，请前往“待办与日程”确认。`,
+      );
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : t("loadFailed"));
+    } finally {
+      setExtractBusyId(null);
+    }
+  }
+
+  async function extractAttachment(attachmentId: string) {
+    const token = getAccessToken();
+    if (!token) return;
+    setAttachmentBusyId(attachmentId);
+    setMessage("");
+    try {
+      const result = await createApiClient().extractAttachment(token, attachmentId);
+      setMessage(
+        `附件 ${result.filename}: ${result.extraction_status}${result.extraction_error ? `（${result.extraction_error}）` : ""}`,
+      );
+      await load();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : t("loadFailed"));
+    } finally {
+      setAttachmentBusyId(null);
+    }
+  }
+
   return (
     <main>
       <p>
         <Link href="/inbox">← {t("backInbox")}</Link>
       </p>
-      {message ? <p style={{ padding: 12, background: "#eef4ff", borderRadius: 8 }}>{message}</p> : null}
+      {message ? (
+        <p style={{ padding: 12, background: "#eef4ff", borderRadius: 8 }}>{message}</p>
+      ) : null}
       {!detail ? (
         <p>{t("loadFailed")}...</p>
       ) : (
@@ -83,9 +145,33 @@ export default function ThreadDetailPage() {
                   {detail.account_email} · {detail.messages.length} {t("messages")}
                 </p>
               </div>
-              <Button onClick={summarize} disabled={summaryBusy}>
-                {summaryBusy ? t("summarizing") : t("summarize")}
-              </Button>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <Button onClick={summarize} disabled={summaryBusy}>
+                  {summaryBusy ? t("summarizing") : t("summarize")}
+                </Button>
+                {detail.messages.length > 0 ? (
+                  <>
+                    <Button
+                      className="secondary"
+                      onClick={() =>
+                        void generateReply(detail.messages[detail.messages.length - 1].id)
+                      }
+                      disabled={draftBusyId !== null}
+                    >
+                      {draftBusyId ? "生成草稿中..." : "AI 生成回复草稿"}
+                    </Button>
+                    <Button
+                      className="secondary"
+                      onClick={() =>
+                        void extractFromMessage(detail.messages[detail.messages.length - 1].id)
+                      }
+                      disabled={extractBusyId !== null}
+                    >
+                      {extractBusyId ? "提取中..." : "提取待办与日程"}
+                    </Button>
+                  </>
+                ) : null}
+              </div>
             </div>
             {detail.summary ? (
               <div style={{ marginTop: 16, padding: 16, background: "#f5f7fb", borderRadius: 8 }}>
@@ -105,25 +191,88 @@ export default function ThreadDetailPage() {
                     {item.sent_at} · {item.subject}
                   </div>
                 </div>
-                <Button
-                  className="secondary"
-                  onClick={() => triage(item.id)}
-                  disabled={triageBusyId === item.id}
-                >
-                  {triageBusyId === item.id ? t("triaging") : t("triage")}
-                </Button>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <Button
+                    className="secondary"
+                    onClick={() => triage(item.id)}
+                    disabled={triageBusyId === item.id}
+                  >
+                    {triageBusyId === item.id ? t("triaging") : t("triage")}
+                  </Button>
+                  <Button
+                    className="secondary"
+                    onClick={() => void generateReply(item.id)}
+                    disabled={draftBusyId === item.id}
+                  >
+                    生成回复草稿
+                  </Button>
+                  <Button
+                    className="secondary"
+                    onClick={() => void extractFromMessage(item.id)}
+                    disabled={extractBusyId === item.id}
+                  >
+                    提取待办/日程
+                  </Button>
+                </div>
               </div>
               {item.triage_category ? (
                 <p style={{ margin: "8px 0", fontSize: 13 }}>
                   <strong>AI {t("triage")}:</strong> {item.triage_category}
-                  {item.triage_confidence !== null ? ` (${item.triage_confidence})` : ""} — {item.triage_reason}
+                  {item.triage_confidence !== null ? ` (${item.triage_confidence})` : ""} —{" "}
+                  {item.triage_reason}
                 </p>
               ) : null}
-              <p style={{ whiteSpace: "pre-wrap", lineHeight: 1.7 }}>{item.body_text || item.snippet}</p>
+              <p style={{ whiteSpace: "pre-wrap", lineHeight: 1.7 }}>
+                {item.body_text || item.snippet}
+              </p>
               {item.attachments.length > 0 ? (
-                <div style={{ fontSize: 13 }}>
-                  <strong>{t("attachments")}:</strong>{" "}
-                  {item.attachments.map((attachment) => `${attachment.filename} (${attachment.mime_type}, ${attachment.size_bytes} B)`).join(", ")}
+                <div style={{ fontSize: 13, display: "grid", gap: 6 }}>
+                  <strong>{t("attachments")}:</strong>
+                  {item.attachments.map((attachment) => (
+                    <div
+                      key={attachment.id}
+                      style={{ padding: 8, border: "1px solid var(--border)", borderRadius: 6 }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          gap: 8,
+                          flexWrap: "wrap",
+                        }}
+                      >
+                        <span>
+                          {attachment.filename} ({attachment.mime_type}, {attachment.size_bytes} B) ·{" "}
+                          {attachment.extraction_status}
+                        </span>
+                        <Button
+                          className="secondary"
+                          onClick={() => void extractAttachment(attachment.id)}
+                          disabled={attachmentBusyId === attachment.id}
+                        >
+                          {attachmentBusyId === attachment.id ? "提取中..." : "提取文本 / OCR"}
+                        </Button>
+                      </div>
+                      {attachment.extraction_error ? (
+                        <div style={{ fontSize: 12, color: "#b42318" }}>
+                          {attachment.extraction_error}
+                        </div>
+                      ) : null}
+                      {attachment.extracted_text ? (
+                        <pre
+                          style={{
+                            whiteSpace: "pre-wrap",
+                            fontSize: 12,
+                            maxHeight: 160,
+                            overflow: "auto",
+                            marginBottom: 0,
+                          }}
+                        >
+                          {attachment.extracted_text}
+                        </pre>
+                      ) : null}
+                    </div>
+                  ))}
                 </div>
               ) : null}
             </div>

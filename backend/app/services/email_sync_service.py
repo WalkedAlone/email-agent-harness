@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any
 
@@ -91,8 +92,8 @@ def _upsert_message(
     account: EmailAccount,
     folder: MailboxFolder,
     raw: RawMessage,
-) -> tuple[bool, bool, int]:
-    """Return (message_created, thread_created, attachments_created)."""
+) -> tuple[bool, bool, int, EmailMessage]:
+    """Return (message_created, thread_created, attachments_created, message)."""
     thread_created = 0
     provider_thread_id = raw.provider_thread_id or raw.rfc_message_id or normalize_subject(raw.subject)
     thread = db.scalar(
@@ -153,7 +154,16 @@ def _upsert_message(
         db.flush()
         created = True
         thread.message_count = int(thread.message_count or 0) + 1
-        for attachment in raw.attachments or []:
+        settings = get_settings()
+        for attachment in (raw.attachments or [])[: settings.max_attachments_per_message]:
+            content = attachment.content
+            if content is not None and len(content) > settings.max_attachment_bytes:
+                content = None
+            digest = (
+                hashlib.sha256(content).hexdigest()
+                if content is not None
+                else attachment.sha256
+            )
             db.add(
                 Attachment(
                     message_id=message.id,
@@ -161,13 +171,17 @@ def _upsert_message(
                     provider_attachment_id=attachment.provider_attachment_id,
                     filename=attachment.filename,
                     mime_type=attachment.mime_type,
-                    size_bytes=attachment.size_bytes,
+                    size_bytes=len(content) if content is not None else attachment.size_bytes,
                     object_key=attachment.object_key,
-                    sha256=attachment.sha256,
+                    sha256=digest,
+                    content=content,
+                    scan_status="clean" if content is not None else "metadata_only",
+                    extraction_status="pending" if content is not None else "no_content",
                 )
             )
             attachments_created += 1
     else:
+        message = existing
         existing.thread_id = thread.id
         existing.folder_id = folder.id
         existing.rfc_message_id = raw.rfc_message_id or existing.rfc_message_id
@@ -196,7 +210,7 @@ def _upsert_message(
     last_message_at = ensure_utc(thread.last_message_at) if thread.last_message_at else None
     if last_message_at is None or sent_at > last_message_at:
         thread.last_message_at = sent_at
-    return created, bool(thread_created), attachments_created
+    return created, bool(thread_created), attachments_created, message
 
 
 def sync_account(
@@ -262,11 +276,14 @@ def sync_account(
                     uid_validity=uid_validity,
                 )
                 for raw in page.messages:
-                    created, thread_created, attachments_created = _upsert_message(
+                    created, thread_created, attachments_created, message = _upsert_message(
                         db, account, folder, raw
                     )
                     if created:
                         counts["messages_created"] += 1
+                        from app.services.rule_service import evaluate_rules_for_message
+
+                        evaluate_rules_for_message(db, user, message)
                     else:
                         counts["messages_updated"] += 1
                     if thread_created:

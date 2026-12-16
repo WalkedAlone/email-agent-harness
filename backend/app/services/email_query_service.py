@@ -66,6 +66,9 @@ def _message_detail(
                     "size_bytes": item.size_bytes,
                     "scan_status": item.scan_status,
                     "extraction_status": item.extraction_status,
+                    "page_count": item.page_count,
+                    "extracted_text": item.extracted_text,
+                    "extraction_error": item.extraction_error,
                 }
                 for item in attachments
             ],
@@ -373,7 +376,7 @@ def _candidate_messages(
     return list(db.scalars(stmt).all())
 
 
-def _message_document(message: EmailMessage) -> str:
+def _message_document(message: EmailMessage, attachment_text: str = "") -> str:
     return "\n".join(
         [
             clean_text(message.subject),
@@ -381,6 +384,7 @@ def _message_document(message: EmailMessage) -> str:
             clean_text(message.from_name),
             clean_text(message.snippet),
             clean_text(message.body_text),
+            clean_text(attachment_text),
         ]
     )
 
@@ -414,7 +418,21 @@ def search_messages(
     )
     if not messages:
         return {"query": query, "scope": scope, "results": [], "total": 0}
-    index = build_index([_message_document(message) for message in messages])
+    attachment_texts: dict[str, str] = {}
+    message_ids = [message.id for message in messages]
+    for chunk_start in range(0, len(message_ids), 500):
+        chunk = message_ids[chunk_start : chunk_start + 500]
+        for message_id, text in db.execute(
+            select(Attachment.message_id, Attachment.extracted_text).where(
+                Attachment.message_id.in_(chunk),
+                Attachment.extracted_text.is_not(None),
+            )
+        ).all():
+            if text:
+                attachment_texts[message_id] = (attachment_texts.get(message_id, "") + "\n" + text)[:20000]
+    index = build_index(
+        [_message_document(message, attachment_texts.get(message.id, "")) for message in messages]
+    )
     hits = search_index(index, query, limit)
     if not hits:
         needle = query.strip().lower()

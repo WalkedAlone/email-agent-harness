@@ -7,6 +7,7 @@ OpenAI-compatible provider (DeepSeek/OpenAI/local gateway) is wired in P1.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from collections.abc import Sequence
@@ -110,6 +111,49 @@ class MockProvider:
     def _default_reply(self, messages: Sequence[dict]) -> str:
         joined = "\n".join(str(m.get("content", "")) for m in messages)
         lowered = joined.lower()
+        if "extracted_tasks" in lowered or ("json" in lowered and "tasks" in lowered and "events" in lowered):
+            subject_match = re.search(r"(?im)^Subject:\s*(.*)$", joined)
+            subject = subject_match.group(1).strip() if subject_match else "Follow up"
+            chinese = bool(re.search(r"[\u4e00-\u9fff]", joined))
+            task_title = f"处理：{subject}" if chinese else f"Follow up: {subject}"
+            tasks = [
+                {
+                    "title": task_title,
+                    "description": "从邮件中提取的待办事项（Mock）。",
+                    "assignee": None,
+                    "due_at": None,
+                    "confidence": 0.62,
+                }
+            ]
+            events: list[dict[str, Any]] = []
+            if any(word in lowered for word in ["meeting", "meet ", "call", "会议", "面试", "面谈"]):
+                event_title = f"会议：{subject}" if chinese else f"Meeting: {subject}"
+                events.append(
+                    {
+                        "title": event_title,
+                        "description": "邮件中提及的会议/面谈安排（Mock）。",
+                        "start_at": None,
+                        "end_at": None,
+                        "location": None,
+                        "attendees": [],
+                        "meeting_url": None,
+                        "confidence": 0.58,
+                    }
+                )
+            return json.dumps({"tasks": tasks, "events": events}, ensure_ascii=False)
+        if "email draft" in lowered or "reply draft" in lowered or "草稿" in lowered:
+            subject_match = re.search(r"(?im)^Subject:\s*(.*)$", joined)
+            subject = subject_match.group(1).strip() if subject_match else "your email"
+            chinese = bool(re.search(r"[\u4e00-\u9fff]", joined))
+            if chinese:
+                return (
+                    f"您好：\n\n已收到关于「{subject}」的邮件，感谢您的来信。"
+                    "我正在核对相关信息，确认后会给您进一步答复。如有补充请随时告知。\n\n谢谢！"
+                )
+            return (
+                f"Hi,\n\nThank you for your email about {subject}. "
+                "I am reviewing the details and will follow up with a complete response shortly.\n\nBest regards"
+            )
         if "category: urgent|normal|ignore" in lowered:
             return (
                 "category: normal\n"
@@ -222,6 +266,75 @@ class OpenAICompatibleProvider:
         return ModelResponse(text=text, model=str(payload.get("model") or model), usage=usage)
 
 
+class AnthropicCompatibleProvider:
+    """Minimal Anthropic Messages API provider for employee BYOK."""
+
+    def __init__(self, *, base_url: str, api_key: str, timeout: float = 60.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.timeout = timeout
+
+    def complete(
+        self,
+        messages: Sequence[dict],
+        *,
+        model: str,
+        temperature: float = 0.0,
+        max_tokens: int = 4096,
+    ) -> ModelResponse:
+        system_parts: list[str] = []
+        chat_messages: list[dict[str, str]] = []
+        for message in messages:
+            role = str(message.get("role", "user"))
+            content = str(message.get("content", ""))
+            if role == "system":
+                system_parts.append(content)
+            else:
+                chat_messages.append(
+                    {"role": "assistant" if role == "assistant" else "user", "content": content}
+                )
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": chat_messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if system_parts:
+            payload["system"] = "\n".join(system_parts)
+        headers = {
+            "x-api-key": self.api_key,
+            "anthropic-version": "2023-06-01",
+        }
+        try:
+            response = httpx.post(
+                f"{self.base_url}/messages",
+                headers=headers,
+                json=payload,
+                timeout=self.timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"Model API request failed: {exc}") from exc
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"Model API returned {response.status_code}: {response.text[:300]}"
+            )
+        data = response.json()
+        content = data.get("content") or []
+        text_parts = [
+            str(block.get("text", ""))
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        ]
+        usage_data = data.get("usage") or {}
+        usage = ModelUsage(
+            input_tokens=int(usage_data.get("input_tokens", 0) or 0),
+            output_tokens=int(usage_data.get("output_tokens", 0) or 0),
+        )
+        return ModelResponse(
+            text="".join(text_parts), model=str(data.get("model") or model), usage=usage
+        )
+
+
 class ModelGateway:
     """Task-level routing facade."""
 
@@ -285,6 +398,8 @@ def build_model_gateway(settings: Settings | None = None) -> ModelGateway:
         "priority": settings.priority_model or settings.default_model,
         "summary": settings.summary_model or settings.default_model,
         "email_qa": settings.email_qa_model or settings.default_model,
+        "draft": settings.draft_model or settings.default_model,
+        "extraction": settings.extraction_model or settings.default_model,
     }
     return ModelGateway(
         default_model=settings.default_model,

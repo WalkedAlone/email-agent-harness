@@ -9,7 +9,9 @@ from app.connectors.email.base import (
     AccountContext,
     AttachmentInfo,
     FolderInfo,
+    OutgoingMessage,
     RawMessage,
+    SendResult,
     SyncPage,
 )
 from app.core.time import utc_now
@@ -78,6 +80,16 @@ def _build_dataset(email_address: str) -> dict[str, list[RawMessage]]:
             mime_type="application/pdf",
             size_bytes=482_000,
         )
+        contract_notes = AttachmentInfo(
+            provider_attachment_id="att-contract-notes-1",
+            filename="renewal-contract-notes.txt",
+            mime_type="text/plain",
+            size_bytes=180,
+            content=(
+                b"Acme contract renewal notes: final amount 48,000 USD; approval deadline 5pm today; "
+                b"signatory is the VP of Operations."
+            ),
+        )
         inbox.extend(
             [
                 _msg(
@@ -96,7 +108,7 @@ def _build_dataset(email_address: str) -> dict[str, list[RawMessage]]:
                     ),
                     days_ago=0.1,
                     is_important=True,
-                    attachments=[contract_attachment],
+                    attachments=[contract_attachment, contract_notes],
                     labels=["INBOX", "IMPORTANT"],
                 ),
                 _msg(
@@ -344,7 +356,11 @@ class MockEmailConnector:
     provider = "mock"
 
     def capabilities(self) -> dict[str, object]:
-        return {"sync": True, "send": False, "search": False, "attachments_metadata": True}
+        return {"sync": True, "send": True, "search": False, "attachments_metadata": True}
+
+    def send(self, context: AccountContext, message: OutgoingMessage) -> SendResult:
+        provider_id = f"mock-sent-{hashlib.sha256((context.email_address + message.subject + message.body_text).encode()).hexdigest()[:16]}"
+        return SendResult(provider_message_id=provider_id)
 
     def test_connection(self, context: AccountContext) -> None:
         return None

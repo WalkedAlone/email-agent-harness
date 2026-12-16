@@ -14,10 +14,13 @@ from app.connectors.email.base import (
     AttachmentInfo,
     AuthExpiredError,
     FolderInfo,
+    OutgoingMessage,
     PermanentError,
     RawMessage,
+    SendResult,
     SyncPage,
     TransientError,
+    UnsupportedCapabilityError,
 )
 from app.connectors.email.imap import decode_header_value
 from app.core.config import get_settings
@@ -208,6 +211,9 @@ class GmailConnector:
 
     def __init__(self) -> None:
         self.settings = get_settings()
+
+    def send(self, context: AccountContext, message: OutgoingMessage) -> SendResult:
+        raise UnsupportedCapabilityError("Gmail sending is not enabled in this phase.")
 
     def capabilities(self) -> dict[str, Any]:
         return {

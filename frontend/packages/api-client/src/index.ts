@@ -77,6 +77,9 @@ export interface AttachmentInfo {
   size_bytes: number;
   scan_status: string;
   extraction_status: string;
+  page_count?: number;
+  extracted_text?: string | null;
+  extraction_error?: string | null;
 }
 
 export interface MessageDetail extends MessageSummary {
@@ -208,10 +211,150 @@ export interface UsageSummary {
   total_tokens: number;
   calls: number;
   cost_usd: number;
+  ocr_pages?: number;
   input_token_limit: number;
   output_token_limit: number;
+  input_quota_level?: string;
+  output_quota_level?: string;
   by_task: Array<Record<string, unknown>>;
   by_model: Array<Record<string, unknown>>;
+  by_source?: Array<Record<string, unknown>>;
+}
+
+export interface EmailDraft {
+  id: string;
+  account_id: string;
+  thread_id: string | null;
+  source_message_id: string | null;
+  mode: string;
+  to_addresses: string[];
+  cc_addresses: string[];
+  bcc_addresses: string[];
+  subject: string;
+  body_text: string;
+  body_html: string;
+  status: string;
+  generated_by_ai: boolean;
+  model: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OutboxItem {
+  id: string;
+  draft_id: string;
+  account_id: string;
+  idempotency_key: string;
+  status: string;
+  attempts: number;
+  max_attempts: number;
+  last_error: string | null;
+  warnings: string[];
+  sent_at: string | null;
+  provider_message_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AutomationRule {
+  id: string;
+  name: string;
+  description: string;
+  trigger: string;
+  conditions: Record<string, unknown>;
+  actions: Array<Record<string, unknown>>;
+  enabled: boolean;
+  status: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RulePreview {
+  rule_id: string;
+  message_id: string;
+  matched: boolean;
+  conditions_result: Record<string, unknown>;
+  actions: Array<Record<string, unknown>>;
+}
+
+export interface ExtractedTask {
+  id: string;
+  message_id: string | null;
+  account_id: string | null;
+  title: string;
+  description: string;
+  assignee: string | null;
+  due_at: string | null;
+  confidence: number | null;
+  status: string;
+  source: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ExtractedEvent {
+  id: string;
+  message_id: string | null;
+  account_id: string | null;
+  title: string;
+  description: string;
+  start_at: string | null;
+  end_at: string | null;
+  location: string | null;
+  attendees: string[];
+  meeting_url: string | null;
+  confidence: number | null;
+  status: string;
+  source: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ModelCredential {
+  id: string;
+  provider: string;
+  provider_display_name: string;
+  label: string;
+  base_url: string;
+  api_key_masked: string;
+  model_allowlist: string[];
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ModelProviderOption {
+  provider: string;
+  display_name: string;
+  default_base_url: string;
+  default_model: string;
+  enabled: boolean;
+}
+
+export interface ModelsInfo {
+  policy: Record<string, unknown>;
+  providers: ModelProviderOption[];
+  models: Array<Record<string, unknown>>;
+  credentials: ModelCredential[];
+  preference: {
+    use_byok: boolean;
+    preferred_credential_id: string | null;
+    preferred_model: string | null;
+  };
+}
+
+export interface AttachmentExtraction {
+  id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  scan_status: string;
+  extraction_status: string;
+  page_count: number;
+  extracted_text: string | null;
+  extraction_error: string | null;
 }
 
 export interface ProviderInfo {
@@ -470,6 +613,115 @@ export class ApiClient {
 
   usage(token: string): Promise<UsageSummary> {
     return this.get("/api/v1/usage", token);
+  }
+
+  usageReport(token: string): Promise<Record<string, unknown>> {
+    return this.get("/api/v1/usage/report", token);
+  }
+
+  drafts(token: string): Promise<EmailDraft[]> {
+    return this.get("/api/v1/email/drafts", token);
+  }
+
+  createDraft(token: string, body: Record<string, unknown>): Promise<EmailDraft> {
+    return this.post("/api/v1/email/drafts", body, token);
+  }
+
+  updateDraft(token: string, draftId: string, body: Record<string, unknown>): Promise<EmailDraft> {
+    return this.patch(`/api/v1/email/drafts/${draftId}`, body, token);
+  }
+
+  deleteDraft(token: string, draftId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/email/drafts/${draftId}`, token);
+  }
+
+  preflightDraft(token: string, draftId: string): Promise<{ warnings: string[] }> {
+    return this.get(`/api/v1/email/drafts/${draftId}/preflight`, token);
+  }
+
+  submitDraft(
+    token: string,
+    draftId: string,
+    body: Record<string, unknown> = { confirm_warnings: true },
+  ): Promise<{ draft: EmailDraft; outbox: OutboxItem; warnings: string[] }> {
+    return this.post(`/api/v1/email/drafts/${draftId}/submit`, body, token);
+  }
+
+  outbox(token: string): Promise<OutboxItem[]> {
+    return this.get("/api/v1/email/outbox", token);
+  }
+
+  retryOutbox(token: string, outboxId: string): Promise<OutboxItem> {
+    return this.post(`/api/v1/email/outbox/${outboxId}/retry`, undefined, token);
+  }
+
+  rules(token: string): Promise<AutomationRule[]> {
+    return this.get("/api/v1/rules", token);
+  }
+
+  createRule(token: string, body: Record<string, unknown>): Promise<AutomationRule> {
+    return this.post("/api/v1/rules", body, token);
+  }
+
+  updateRule(token: string, ruleId: string, body: Record<string, unknown>): Promise<AutomationRule> {
+    return this.patch(`/api/v1/rules/${ruleId}`, body, token);
+  }
+
+  deleteRule(token: string, ruleId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/rules/${ruleId}`, token);
+  }
+
+  previewRule(token: string, ruleId: string, messageId: string): Promise<RulePreview> {
+    return this.post(`/api/v1/rules/${ruleId}/preview`, { message_id: messageId }, token);
+  }
+
+  extractMessage(token: string, messageId: string): Promise<{ tasks: ExtractedTask[]; events: ExtractedEvent[] }> {
+    return this.post(`/api/v1/email/messages/${messageId}/extract`, undefined, token);
+  }
+
+  extractions(token: string, status?: string): Promise<{ tasks: ExtractedTask[]; events: ExtractedEvent[] }> {
+    return this.get(`/api/v1/extractions${status ? `?status=${encodeURIComponent(status)}` : ""}`, token);
+  }
+
+  updateExtractedTask(token: string, taskId: string, body: Record<string, unknown>): Promise<ExtractedTask> {
+    return this.patch(`/api/v1/extractions/tasks/${taskId}`, body, token);
+  }
+
+  updateExtractedEvent(token: string, eventId: string, body: Record<string, unknown>): Promise<ExtractedEvent> {
+    return this.patch(`/api/v1/extractions/events/${eventId}`, body, token);
+  }
+
+  async extractionIcal(token: string, status = "confirmed"): Promise<string> {
+    const response = await fetch(
+      `${this.baseUrl}/api/v1/extractions/export.ics?status=${encodeURIComponent(status)}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+    return response.text();
+  }
+
+  extractAttachment(token: string, attachmentId: string): Promise<AttachmentExtraction> {
+    return this.post(`/api/v1/email/attachments/${attachmentId}/extract`, undefined, token);
+  }
+
+  attachmentText(token: string, attachmentId: string): Promise<AttachmentExtraction> {
+    return this.get(`/api/v1/email/attachments/${attachmentId}/text`, token);
+  }
+
+  models(token: string): Promise<ModelsInfo> {
+    return this.get("/api/v1/models", token);
+  }
+
+  createModelCredential(token: string, body: Record<string, unknown>): Promise<ModelCredential> {
+    return this.post("/api/v1/me/model-credentials", body, token);
+  }
+
+  deleteModelCredential(token: string, credentialId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/me/model-credentials/${credentialId}`, token);
+  }
+
+  updateModelPreference(token: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.patch("/api/v1/me/model-preferences", body, token);
   }
 }
 

@@ -68,6 +68,25 @@ class AttachmentInfo:
     size_bytes: int = 0
     sha256: str | None = None
     object_key: str | None = None
+    content: bytes | None = None
+
+
+@dataclass
+class OutgoingMessage:
+    to_addresses: list[str] = field(default_factory=list)
+    cc_addresses: list[str] = field(default_factory=list)
+    bcc_addresses: list[str] = field(default_factory=list)
+    subject: str = ""
+    body_text: str = ""
+    body_html: str = ""
+    in_reply_to: str | None = None
+    references: list[str] = field(default_factory=list)
+
+
+@dataclass
+class SendResult:
+    provider_message_id: str
+    raw_response: str = ""
 
 
 @dataclass
@@ -123,3 +142,5 @@ class EmailConnector(Protocol):
         since_days: int = 90,
         uid_validity: str | None = None,
     ) -> SyncPage: ...
+
+    def send(self, context: AccountContext, message: OutgoingMessage) -> SendResult: ...

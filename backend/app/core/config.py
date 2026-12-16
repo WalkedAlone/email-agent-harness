@@ -59,6 +59,8 @@ class Settings(BaseSettings):
     priority_model: str | None = None
     summary_model: str | None = None
     email_qa_model: str | None = None
+    draft_model: str | None = None
+    extraction_model: str | None = None
     model_api_base: str = "https://api.deepseek.com/v1"
     model_api_key: str | None = None
     model_timeout_seconds: float = 60.0
@@ -70,6 +72,24 @@ class Settings(BaseSettings):
     email_body_excerpt_chars: int = 2000
     user_monthly_input_token_limit: int = 1_000_000
     user_monthly_output_token_limit: int = 200_000
+
+    # P2: model policy, BYOK, quota, attachments, OCR, sending
+    enterprise_monthly_input_token_limit: int = 50_000_000
+    enterprise_monthly_output_token_limit: int = 10_000_000
+    pii_masking_enabled: bool = True
+    byok_enabled: bool = True
+    allow_external_models: bool = True
+    allow_attachment_full_text: bool = False
+    user_daily_send_limit: int = 100
+    max_attachment_bytes: int = 25 * 1024 * 1024
+    max_attachments_per_message: int = 20
+    attachment_extract_chars: int = 100_000
+    ocr_enabled: bool = True
+    ocr_service_url: str | None = None
+    ocr_timeout_seconds: float = 60.0
+    ocr_daily_page_limit: int = 100
+    ocr_max_pages: int = 100
+    allow_zip_attachments: bool = False
 
     # Gmail OAuth (test/prod projects configured by enterprise later)
     gmail_client_id: str | None = None
