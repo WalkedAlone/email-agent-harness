@@ -7,11 +7,13 @@
 > P2 已支持：草稿与确认发送/Outbox、基础规则、附件解析与本地 OCR 接入、待办/日程提取、员工 BYOK、PII 脱敏、用量与配额报表。
 >
 > P1 已支持：Mock 演示邮箱、Gmail OAuth 接入框架、国内企业邮箱 IMAP 接入、QQ/163/126 私人邮箱预设与自定义 IMAP 接入、首次 90 天 + 增量同步、统一收件箱/线程视图、跨账号 BM25 搜索（含中文摘要）、AI 分诊/线程摘要/每日摘要/带引用搜索问答、DeepSeek/OpenAI 兼容模型网关、用量账本；前端员工端已提供邮箱账号、收件箱、线程详情、搜索问答和用量页面。
+>
+> 前端界面已升级为完整设计系统：明暗双主题、响应式侧边栏应用外壳、统一组件库（按钮/表单/卡片/徽标/表格/Toast/确认弹窗/骨架屏/空状态）与自绘图标集，覆盖员工端全部页面与管理控制台。
 
 ## 技术栈
 
 - 后端：Python 3.12（本地兼容 3.11+）、FastAPI、Pydantic v2、SQLAlchemy 2、Alembic、PostgreSQL 16、Redis 7、MinIO
-- 前端：Next.js App Router、TypeScript、TanStack Query、中英文 i18n 基础框架
+- 前端：Next.js App Router、TypeScript、TanStack Query、自研设计系统 `@harness/ui`（明暗主题、响应式应用外壳、组件库、SVG 图标、Toast/确认弹窗）、中英文 i18n 基础框架
 - 部署：Docker Compose（开发主机 Windows 可使用 Docker Desktop / WSL2；生产为 x86_64 Linux）
 - 认证安全：本地账号 + 管理员邀请制、首次安装唯一管理员一次性密码、强制改密、强制 TOTP MFA、会话超时与刷新令牌轮换
 
@@ -34,9 +36,9 @@ backend/
   migrations/        # Alembic
   tests/             # P0 单元/集成测试
 frontend/
-  apps/user-web/     # 员工端 Next.js
-  apps/admin-web/    # 企业管理后台 Next.js
-  packages/ui/       # 共享 UI 与 i18n 字典
+  apps/user-web/     # 员工端 Next.js（工作台、收件箱、线程、搜索、草稿、规则、待办、模型、回收站、用量）
+  apps/admin-web/    # 企业管理后台 Next.js（控制台概览与后端连通性检查）
+  packages/ui/       # 共享设计系统 styles.css、组件库、图标与 i18n 字典
   packages/api-client/
 deploy/
   docker-compose.yml
@@ -45,6 +47,13 @@ deploy/
 docs/
   enterprise-harness-design.md
 ```
+
+## 前端界面与设计系统
+
+- **设计系统**：`frontend/packages/ui/src/styles.css` 提供完整设计令牌与组件样式（明暗双主题、语义色、阴影、圆角、排版），`@harness/ui` 导出 React 组件：`Button`、`Card`、`Field`、`Badge`、`Avatar`、`Callout`、`EmptyState`、`Skeleton`、`PageHeader`、`Icon`、`ThemeToggle`、`UiProvider`（Toast 与确认弹窗）及 `useToast`/`useConfirm`。
+- **应用外壳**：左侧分组侧边栏 + 顶栏快捷搜索 + 用户区，小屏幕自动折叠为抽屉式导航；支持浅色 / 深色主题切换（跟随系统并记忆偏好）。
+- **员工端页面**：工作台（统计卡片、快捷入口、最近邮件、AI 每日摘要、待确认事项）、统一收件箱（账号筛选/未读过滤/同步/摘要）、线程详情（AI 摘要/分诊/回复草稿/附件提取）、搜索与 AI 问答（引用卡片）、草稿与 Outbox、自动规则与 Dry-run 预览、待办与日程、邮箱账号、模型设置（策略/偏好/BYOK）、回收站、用量统计（配额进度条、每日趋势、任务/模型分布与明细表）。
+- **管理后台**：控制台概览、后端健康检查、管理能力概览与 API 文档入口。
 
 ## 快速开始
 

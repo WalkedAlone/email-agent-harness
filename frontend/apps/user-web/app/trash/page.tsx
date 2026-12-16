@@ -1,7 +1,19 @@
 "use client";
 
 import { createApiClient, type TrashMessage } from "@harness/api-client";
-import { Button } from "@harness/ui";
+import {
+  Avatar,
+  Button,
+  Callout,
+  Card,
+  EmptyState,
+  Icon,
+  PageHeader,
+  Skeleton,
+  formatDateTime,
+  useConfirm,
+  useToast,
+} from "@harness/ui";
 import { useEffect, useState } from "react";
 
 import { useI18n } from "@/lib/i18n";
@@ -9,18 +21,22 @@ import { getAccessToken, requireAccessToken } from "@/lib/session";
 
 export default function TrashPage() {
   const { t } = useI18n();
+  const toast = useToast();
+  const confirm = useConfirm();
   const [items, setItems] = useState<TrashMessage[]>([]);
-  const [message, setMessage] = useState("");
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
   async function load() {
     const token = requireAccessToken();
     if (!token) return;
+    setLoading(true);
     try {
       setItems(await createApiClient().trash(token));
-      setMessage("");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : t("loadFailed"));
+    } catch (caught) {
+      toast.error("加载失败", caught instanceof Error ? caught.message : t("loadFailed"));
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -35,9 +51,10 @@ export default function TrashPage() {
     setBusy(true);
     try {
       await createApiClient().restoreMessage(token, id);
+      toast.success("邮件已恢复");
       await load();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : t("loadFailed"));
+    } catch (caught) {
+      toast.error("恢复失败", caught instanceof Error ? caught.message : t("loadFailed"));
     } finally {
       setBusy(false);
     }
@@ -46,13 +63,20 @@ export default function TrashPage() {
   async function purge(id: string) {
     const token = getAccessToken();
     if (!token) return;
-    if (!window.confirm("永久删除后不可恢复，且会级联清理附件与派生日程/待办，确认继续？")) return;
+    const ok = await confirm({
+      title: "永久删除这封邮件？",
+      description: "永久删除后不可恢复，并会级联清理附件与派生的待办/日程。",
+      confirmLabel: "永久删除",
+      danger: true,
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       await createApiClient().permanentlyDeleteMessage(token, id);
+      toast.success("邮件已永久删除");
       await load();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : t("loadFailed"));
+    } catch (caught) {
+      toast.error("删除失败", caught instanceof Error ? caught.message : t("loadFailed"));
     } finally {
       setBusy(false);
     }
@@ -61,14 +85,25 @@ export default function TrashPage() {
   async function emptyAll() {
     const token = getAccessToken();
     if (!token) return;
-    if (!window.confirm("清空回收站？处于法律保全的数据会被阻止删除。")) return;
+    const ok = await confirm({
+      title: "清空回收站？",
+      description: "回收站中的所有邮件将被永久删除且不可恢复。处于法律保全中的数据会被阻止删除。",
+      confirmLabel: "清空回收站",
+      danger: true,
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       const result = await createApiClient().emptyTrash(token);
-      setMessage(JSON.stringify(result));
+      const summary = Object.entries(result)
+        .map(([key, value]) =>
+          `${key}: ${typeof value === "object" ? JSON.stringify(value) : String(value)}`,
+        )
+        .join(" · ");
+      toast.success("回收站已清空", summary || undefined);
       await load();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : t("loadFailed"));
+    } catch (caught) {
+      toast.error("清空失败", caught instanceof Error ? caught.message : t("loadFailed"));
     } finally {
       setBusy(false);
     }
@@ -79,7 +114,9 @@ export default function TrashPage() {
     if (!token) return;
     try {
       const data = await createApiClient().exportMyData(token);
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json;charset=utf-8" });
+      const blob = new Blob([JSON.stringify(data, null, 2)], {
+        type: "application/json;charset=utf-8",
+      });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
@@ -88,59 +125,108 @@ export default function TrashPage() {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : t("loadFailed"));
+      toast.success("已导出我的数据", "JSON 文件已开始下载。");
+    } catch (caught) {
+      toast.error("导出失败", caught instanceof Error ? caught.message : t("loadFailed"));
     }
   }
 
   return (
-    <main>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        <h1>回收站</h1>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <Button className="secondary" onClick={() => void exportData()}>
-            导出我的数据
-          </Button>
-          <Button className="secondary" onClick={() => void emptyAll()} disabled={busy || items.length === 0}>
-            清空回收站
-          </Button>
-          <Button onClick={() => void load()} disabled={busy}>
-            刷新
-          </Button>
-        </div>
+    <main className="page">
+      <PageHeader
+        icon="trash"
+        title="回收站"
+        description="普通删除的邮件会进入回收站，超过保留期或手动永久删除后会级联清理附件和派生待办/日程。"
+        actions={
+          <>
+            <Button variant="secondary" icon="download" onClick={() => void exportData()}>
+              导出我的数据
+            </Button>
+            <Button
+              variant="danger-soft"
+              icon="trash"
+              disabled={busy || items.length === 0}
+              onClick={() => void emptyAll()}
+            >
+              清空回收站
+            </Button>
+            <Button variant="secondary" icon="refresh" loading={loading} onClick={() => void load()}>
+              刷新
+            </Button>
+          </>
+        }
+      />
+
+      <div className="mb-4">
+        <Callout tone="info" icon="shield" title="保留与法律保全">
+          回收站中的邮件受保留策略保护；处于法律保全（Legal Hold）期间的邮件禁止永久删除。
+        </Callout>
       </div>
-      <p style={{ fontSize: 13, opacity: 0.75 }}>
-        普通删除进入回收站，超过保留期或手动永久删除后会级联清理附件和派生日程/待办；法律保全期间禁止删除。
-      </p>
-      {message ? <p style={{ padding: 12, background: "#eef4ff", borderRadius: 8 }}>{message}</p> : null}
-      {items.length === 0 ? (
-        <div className="harness-card" style={{ opacity: 0.75 }}>
-          回收站为空。
-        </div>
+
+      {loading && items.length === 0 ? (
+        <Card className="card-pad stack">
+          {[0, 1, 2].map((index) => (
+            <div key={index} className="flex gap-3 items-center">
+              <Skeleton style={{ width: 36, height: 36, borderRadius: 10 }} />
+              <div className="grow stack-sm">
+                <Skeleton className="skeleton-line" style={{ width: "35%" }} />
+                <Skeleton className="skeleton-line" style={{ width: "65%" }} />
+              </div>
+            </div>
+          ))}
+        </Card>
+      ) : items.length === 0 ? (
+        <Card>
+          <EmptyState
+            icon="trash"
+            title="回收站为空"
+            description="被移入回收站的邮件会显示在这里，可在保留期内恢复。"
+          />
+        </Card>
       ) : (
-        <div style={{ display: "grid", gap: 12 }}>
+        <Card className="card-pad stack">
           {items.map((item) => (
-            <div key={item.id} className="harness-card">
-              <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-                <div>
-                  <strong>{item.subject || "(无主题)"}</strong>
-                  <div style={{ fontSize: 13, opacity: 0.75 }}>
-                    {item.from_address} · {item.account_email} · 删除时间：{item.deleted_at ?? "-"}
+            <div key={item.id} className="item-card">
+              <div className="flex justify-between gap-3 wrap items-start">
+                <div className="flex gap-3 items-start grow">
+                  <Avatar name={item.from_address} />
+                  <div className="grow">
+                    <div className="item-title">{item.subject || "(无主题)"}</div>
+                    <div className="item-desc">
+                      {item.from_address}
+                      {item.account_email ? ` · ${item.account_email}` : ""} · 删除于{" "}
+                      {formatDateTime(item.deleted_at)}
+                      {item.deleted_by ? ` · 操作人 ${item.deleted_by}` : ""}
+                    </div>
+                    <div className="text-sm text-secondary mt-2" style={{ lineHeight: 1.6 }}>
+                      {item.snippet}
+                    </div>
                   </div>
-                  <p style={{ marginBottom: 0, fontSize: 13, opacity: 0.85 }}>{item.snippet}</p>
                 </div>
-                <div style={{ display: "flex", gap: 8, alignItems: "start" }}>
-                  <Button onClick={() => void restore(item.id)} disabled={busy}>
+                <div className="item-actions">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon="rotate-ccw"
+                    disabled={busy}
+                    onClick={() => void restore(item.id)}
+                  >
                     恢复
                   </Button>
-                  <Button className="secondary" onClick={() => void purge(item.id)} disabled={busy}>
+                  <Button
+                    size="sm"
+                    variant="danger-soft"
+                    icon="trash"
+                    disabled={busy}
+                    onClick={() => void purge(item.id)}
+                  >
                     永久删除
                   </Button>
                 </div>
               </div>
             </div>
           ))}
-        </div>
+        </Card>
       )}
     </main>
   );

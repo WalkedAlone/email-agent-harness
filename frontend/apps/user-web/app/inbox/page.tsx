@@ -1,21 +1,74 @@
 "use client";
 
-import { createApiClient, type EmailAccount, type ThreadItem } from "@harness/api-client";
-import { Button } from "@harness/ui";
+import {
+  createApiClient,
+  type DigestResult,
+  type EmailAccount,
+  type ThreadItem,
+} from "@harness/api-client";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Callout,
+  Card,
+  EmptyState,
+  Icon,
+  PageHeader,
+  Skeleton,
+  cn,
+  formatDateTime,
+  formatTime,
+  useToast,
+} from "@harness/ui";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { useI18n } from "@/lib/i18n";
 import { getAccessToken, requireAccessToken } from "@/lib/session";
 
+function triageTone(category?: string | null): "danger" | "info" | "neutral" {
+  if (category === "urgent") return "danger";
+  if (category === "normal") return "info";
+  return "neutral";
+}
+
+function triageLabel(category: string): string {
+  if (category === "urgent") return "紧急";
+  if (category === "normal") return "普通";
+  if (category === "ignore") return "忽略";
+  return category;
+}
+
+function ThreadSkeleton() {
+  return (
+    <div>
+      {[0, 1, 2, 3, 4].map((index) => (
+        <div key={index} className="skeleton-row">
+          <Skeleton style={{ width: 36, height: 36, borderRadius: 10 }} />
+          <div className="grow stack-sm">
+            <Skeleton className="skeleton-line" style={{ width: "30%" }} />
+            <Skeleton className="skeleton-line" style={{ width: "65%", height: 14 }} />
+            <Skeleton className="skeleton-line" style={{ width: "88%" }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function InboxPage() {
   const { t } = useI18n();
+  const toast = useToast();
   const [accounts, setAccounts] = useState<EmailAccount[]>([]);
   const [threads, setThreads] = useState<ThreadItem[]>([]);
   const [selectedAccount, setSelectedAccount] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
-  const [message, setMessage] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [digest, setDigest] = useState<DigestResult | null>(null);
+  const [digestLoading, setDigestLoading] = useState(false);
+  const [error, setError] = useState("");
 
   async function loadThreads(accountFilter = selectedAccount, unreadFilter = unreadOnly) {
     const token = requireAccessToken();
@@ -33,9 +86,9 @@ export default function InboxPage() {
       ]);
       setAccounts(accountList);
       setThreads(threadList);
-      setMessage("");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : t("loadFailed"));
+      setError("");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : t("loadFailed"));
     } finally {
       setLoading(false);
     }
@@ -49,126 +102,274 @@ export default function InboxPage() {
   async function syncAll() {
     const token = getAccessToken();
     if (!token) return;
-    setMessage(t("syncing"));
+    if (accounts.length === 0) {
+      toast.warning("还没有可同步的邮箱", "请先前往“邮箱账号”绑定邮箱。");
+      return;
+    }
+    setSyncing(true);
+    setError("");
     try {
       const client = createApiClient();
       let created = 0;
+      let updated = 0;
       for (const account of accounts) {
         const result = await client.syncAccount(token, account.id);
         created += result.messages_created;
+        updated += result.messages_updated;
       }
-      setMessage(`Sync finished: +${created} messages`);
+      toast.success("同步完成", `新增 ${created} 封邮件，更新 ${updated} 封邮件。`);
       await loadThreads();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : t("loadFailed"));
+    } catch (caught) {
+      const detail = caught instanceof Error ? caught.message : t("loadFailed");
+      setError(detail);
+      toast.error("同步失败", detail);
+    } finally {
+      setSyncing(false);
     }
   }
 
   async function generateDigest() {
     const token = getAccessToken();
     if (!token) return;
-    setMessage(t("summarizing"));
+    setDigestLoading(true);
     try {
       const result = await createApiClient().digest(token, { scope: "all" });
-      setMessage(`${t("digest")}: ${result.digest}`);
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : t("loadFailed"));
+      setDigest(result);
+      toast.success("今日摘要已生成");
+    } catch (caught) {
+      const detail = caught instanceof Error ? caught.message : t("loadFailed");
+      setError(detail);
+      toast.error("生成摘要失败", detail);
+    } finally {
+      setDigestLoading(false);
     }
   }
 
+  function selectAccount(accountId: string) {
+    setSelectedAccount(accountId);
+    void loadThreads(accountId, unreadOnly);
+  }
+
   return (
-    <main>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
-        <h1>{t("inbox")}</h1>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <Button onClick={() => loadThreads()} disabled={loading}>
-            {loading ? t("syncing") : t("sync")}
-          </Button>
-          <Button className="secondary" onClick={syncAll}>
-            {t("sync")} All
-          </Button>
-          <Button className="secondary" onClick={generateDigest}>
-            {t("generateDigest")}
-          </Button>
-        </div>
-      </div>
+    <main className="page">
+      <PageHeader
+        icon="inbox"
+        title={t("inbox")}
+        description="聚合所有已绑定邮箱的邮件会话，支持 AI 分诊、摘要与跨账号追踪。"
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              icon="refresh"
+              onClick={() => void loadThreads()}
+              loading={loading}
+            >
+              刷新
+            </Button>
+            <Button
+              variant="secondary"
+              icon="sparkles"
+              onClick={() => void generateDigest()}
+              loading={digestLoading}
+            >
+              {t("generateDigest")}
+            </Button>
+            <Button icon="refresh" onClick={() => void syncAll()} loading={syncing}>
+              {syncing ? t("syncing") : "同步全部"}
+            </Button>
+          </>
+        }
+      />
 
-      <div className="harness-card" style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "center", marginBottom: 16 }}>
-        <label>
-          {t("accounts")}
-          <select
-            value={selectedAccount}
-            onChange={(event) => {
-              setSelectedAccount(event.target.value);
-              void loadThreads(event.target.value, unreadOnly);
-            }}
-            style={{ marginLeft: 8, padding: 6 }}
-          >
-            <option value="">{t("allAccounts")}</option>
-            {accounts.map((account) => (
-              <option key={account.id} value={account.id}>
-                {account.email_address}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
-          <input
-            type="checkbox"
-            checked={unreadOnly}
-            onChange={(event) => {
-              setUnreadOnly(event.target.checked);
-              void loadThreads(selectedAccount, event.target.checked);
-            }}
-          />
-          {t("unread")}
-        </label>
-        {message ? <div style={{ flexBasis: "100%", padding: 10, background: "#eef4ff", borderRadius: 8 }}>{message}</div> : null}
-      </div>
-
-      {threads.length === 0 && !loading ? (
-        <div className="harness-card">
-          <p>{t("noAccounts")}</p>
-          <Link href="/accounts">
-            <Button>{t("navAccounts")}</Button>
-          </Link>
+      {error ? (
+        <div className="mb-4">
+          <Callout tone="danger" title="操作未完成">
+            {error}
+          </Callout>
         </div>
       ) : null}
 
-      <div style={{ display: "grid", gap: 12 }}>
-        {threads.map((thread) => (
-          <Link key={thread.id} href={`/inbox/thread/${thread.id}`} style={{ textDecoration: "none", color: "inherit" }}>
-            <div className="harness-card" style={{ cursor: "pointer" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-                <strong>
-                  {thread.subject || "(no subject)"}{" "}
-                  {thread.unread_count > 0 ? <span style={{ color: "#d93025" }}>●</span> : null}
-                </strong>
-                <span style={{ fontSize: 12, opacity: 0.7 }}>
-                  {thread.account_email} · {thread.last_message_at ?? ""}
-                </span>
-              </div>
-              {thread.latest_message ? (
-                <div style={{ marginTop: 8, fontSize: 14 }}>
-                  <div style={{ opacity: 0.8 }}>
-                    {thread.latest_message.from_name || thread.latest_message.from_address} &lt;
-                    {thread.latest_message.from_address}&gt;
+      {digest ? (
+        <div className="ai-panel mb-4">
+          <div className="ai-panel-head">
+            <span className="ai-panel-badge">
+              <Icon name="sparkles" size={15} />
+              {t("digest")} · {digest.date}
+            </span>
+            <span className="grow" />
+            <span className="text-xs text-faint">
+              {digest.message_count} 封邮件{digest.model ? ` · ${digest.model}` : ""}
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="btn-icon"
+              onClick={() => setDigest(null)}
+              aria-label="关闭摘要"
+            >
+              <Icon name="x" size={14} />
+            </Button>
+          </div>
+          <div className="ai-panel-body pre-wrap">{digest.digest}</div>
+        </div>
+      ) : null}
+
+      <Card className="card-pad mb-4">
+        <div className="flex gap-3 items-center wrap">
+          <div className="segmented">
+            <button
+              type="button"
+              className={cn("segmented-btn", selectedAccount === "" && "active")}
+              onClick={() => selectAccount("")}
+            >
+              全部邮箱
+            </button>
+            {accounts.map((account) => (
+              <button
+                key={account.id}
+                type="button"
+                className={cn("segmented-btn", selectedAccount === account.id && "active")}
+                onClick={() => selectAccount(account.id)}
+              >
+                {account.display_name || account.email_address}
+              </button>
+            ))}
+          </div>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={unreadOnly}
+              onChange={(event) => {
+                setUnreadOnly(event.target.checked);
+                void loadThreads(selectedAccount, event.target.checked);
+              }}
+            />
+            {t("unread")}
+          </label>
+          <span className="grow" />
+          <span className="text-sm text-muted">
+            {loading ? "加载中…" : `${threads.length} 个会话`}
+          </span>
+        </div>
+      </Card>
+
+      <Card className="list-card">
+        {loading && threads.length === 0 ? (
+          <ThreadSkeleton />
+        ) : threads.length === 0 ? (
+          accounts.length === 0 ? (
+            <EmptyState
+              icon="mail"
+              title="还没有绑定邮箱"
+              description={t("noAccounts")}
+              action={
+                <Link href="/accounts" className="btn btn-primary">
+                  <Icon name="plus" size={15} />
+                  去绑定邮箱
+                </Link>
+              }
+            />
+          ) : (
+            <EmptyState
+              icon="inbox"
+              title="没有符合条件的会话"
+              description='点击"同步全部"从已绑定邮箱拉取最新邮件，或调整邮箱与未读筛选条件。'
+              action={
+                <Button icon="refresh" onClick={() => void syncAll()} loading={syncing}>
+                  {syncing ? t("syncing") : "同步全部"}
+                </Button>
+              }
+            />
+          )
+        ) : (
+          threads.map((thread) => {
+            const latest = thread.latest_message;
+            const sender = latest?.from_name || latest?.from_address || thread.subject || "邮件";
+            return (
+              <Link
+                key={thread.id}
+                href={`/inbox/thread/${thread.id}`}
+                className={cn("mail-item", thread.unread_count > 0 && "unread")}
+              >
+                <Avatar name={sender} />
+                <div className="mail-main">
+                  <div className="mail-top">
+                    <span className="mail-from">
+                      {sender}
+                      {latest?.from_address && latest.from_address !== sender ? (
+                        <span className="text-faint" style={{ fontWeight: 400 }}>
+                          {" "}
+                          &lt;{latest.from_address}&gt;
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="mail-time">{formatTime(thread.last_message_at)}</span>
                   </div>
-                  <div style={{ opacity: 0.75, marginTop: 4 }}>{thread.latest_message.snippet}</div>
+                  <div className="mail-subject-line">
+                    {thread.unread_count > 0 ? (
+                      <span
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: "50%",
+                          background: "var(--primary)",
+                          flexShrink: 0,
+                        }}
+                      />
+                    ) : null}
+                    <span className="mail-subject">{thread.subject || "(无主题)"}</span>
+                    {latest?.triage_category ? (
+                      <Badge tone={triageTone(latest.triage_category)}>
+                        {triageLabel(latest.triage_category)}
+                      </Badge>
+                    ) : null}
+                    {thread.has_attachments ? (
+                      <span className="text-faint" title="含附件">
+                        <Icon name="paperclip" size={13} />
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="mail-snippet">{latest?.snippet || "（无正文预览）"}</div>
+                  <div className="flex gap-2 text-xs text-faint wrap" style={{ marginTop: 2 }}>
+                    <span className="inline-flex items-center gap-1">
+                      <Icon name="mail" size={11} />
+                      {thread.account_email}
+                    </span>
+                    <span>·</span>
+                    <span>{thread.message_count} 封邮件</span>
+                    {thread.unread_count > 0 ? (
+                      <>
+                        <span>·</span>
+                        <span style={{ color: "var(--primary)", fontWeight: 600 }}>
+                          {thread.unread_count} 封未读
+                        </span>
+                      </>
+                    ) : null}
+                    {thread.summary ? (
+                      <>
+                        <span>·</span>
+                        <span
+                          className="inline-flex items-center gap-1"
+                          style={{ color: "var(--primary)" }}
+                        >
+                          <Icon name="sparkles" size={11} />
+                          已有摘要
+                        </span>
+                      </>
+                    ) : null}
+                    {thread.last_message_at ? (
+                      <>
+                        <span className="hide-mobile">·</span>
+                        <span className="hide-mobile">{formatDateTime(thread.last_message_at)}</span>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
-              ) : null}
-              <div style={{ display: "flex", gap: 12, marginTop: 8, fontSize: 12, opacity: 0.7 }}>
-                <span>{thread.message_count} {t("messages")}</span>
-                {thread.has_attachments ? <span>📎 {t("attachments")}</span> : null}
-                {thread.summary ? <span>AI {t("summary")} ✓</span> : null}
-                {thread.latest_message?.triage_category ? (
-                  <span>AI {t("triage")}: {thread.latest_message.triage_category}</span>
-                ) : null}
-              </div>
-            </div>
-          </Link>
-        ))}
-      </div>
+              </Link>
+            );
+          })
+        )}
+      </Card>
     </main>
   );
 }
