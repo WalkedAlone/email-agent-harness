@@ -34,6 +34,7 @@ export function Nav() {
         <Link href="/rules">{t("navRules")}</Link>
         <Link href="/tasks">{t("navTasks")}</Link>
         <Link href="/models">{t("navModels")}</Link>
+        <Link href="/trash">{t("navTrash")}</Link>
         <Link href="/usage">{t("navUsage")}</Link>
       </nav>
       <Button className="secondary" onClick={toggleLocale}>

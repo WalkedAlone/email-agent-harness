@@ -15,6 +15,7 @@ from app.db.session import get_db
 from app.models.user import User
 
 bearer_scheme = HTTPBearer(auto_error=False)
+PRIVILEGED_ROLES = {"admin", "compliance_officer", "legal_officer", "system_admin"}
 
 
 @dataclass
@@ -65,9 +66,9 @@ def get_current_user(
     user = db.get(User, payload.get("sub"))
     if user is None or not user.is_active:
         raise AuthenticationError("Account is unavailable.", code="account_unavailable")
-    if user.role == "admin" and not user.mfa_enabled:
+    if user.role in PRIVILEGED_ROLES and not user.mfa_enabled:
         raise AuthorizationError(
-            "Administrator accounts must enable MFA before using the API.",
+            "Privileged accounts must enable MFA before using the API.",
             code="mfa_required",
         )
     return user
@@ -78,6 +79,20 @@ def get_admin_user(user: User = Depends(get_current_user)) -> User:
         raise AuthorizationError("Administrator role required.", code="admin_required")
     if not user.mfa_enabled:
         raise AuthorizationError("MFA is required for administrators.", code="mfa_required")
+    return user
+
+
+def get_compliance_user(user: User = Depends(get_current_user)) -> User:
+    if user.role != "compliance_officer":
+        raise AuthorizationError(
+            "Compliance officer role required.", code="compliance_officer_required"
+        )
+    return user
+
+
+def get_legal_user(user: User = Depends(get_current_user)) -> User:
+    if user.role != "legal_officer":
+        raise AuthorizationError("Legal officer role required.", code="legal_officer_required")
     return user
 
 

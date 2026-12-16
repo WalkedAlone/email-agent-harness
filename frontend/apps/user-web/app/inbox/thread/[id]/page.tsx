@@ -21,6 +21,7 @@ export default function ThreadDetailPage() {
   const [draftBusyId, setDraftBusyId] = useState<string | null>(null);
   const [extractBusyId, setExtractBusyId] = useState<string | null>(null);
   const [attachmentBusyId, setAttachmentBusyId] = useState<string | null>(null);
+  const [deleteBusyId, setDeleteBusyId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const token = requireAccessToken();
@@ -104,6 +105,23 @@ export default function ThreadDetailPage() {
       setMessage(error instanceof Error ? error.message : t("loadFailed"));
     } finally {
       setExtractBusyId(null);
+    }
+  }
+
+  async function trashMessage(messageId: string) {
+    const token = getAccessToken();
+    if (!token) return;
+    if (!window.confirm("将该邮件移入回收站？")) return;
+    setDeleteBusyId(messageId);
+    setMessage("");
+    try {
+      await createApiClient().trashMessage(token, messageId);
+      setMessage("邮件已移入回收站。");
+      await load();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : t("loadFailed"));
+    } finally {
+      setDeleteBusyId(null);
     }
   }
 
@@ -212,6 +230,13 @@ export default function ThreadDetailPage() {
                     disabled={extractBusyId === item.id}
                   >
                     提取待办/日程
+                  </Button>
+                  <Button
+                    className="secondary"
+                    onClick={() => void trashMessage(item.id)}
+                    disabled={deleteBusyId === item.id}
+                  >
+                    {deleteBusyId === item.id ? "删除中..." : "移入回收站"}
                   </Button>
                 </div>
               </div>

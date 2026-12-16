@@ -3,11 +3,15 @@
 Commands:
   python -m app.cli bootstrap-admin
   python -m app.cli reset-bootstrap-password
+  python -m app.cli retention-cleanup
+  python -m app.cli apply-tombstones
+  python -m app.cli process-outbox
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 
 from app.core.config import get_settings
@@ -83,6 +87,42 @@ def cmd_bootstrap_status(_args: argparse.Namespace) -> int:
         session.close()
 
 
+def cmd_retention_cleanup(args: argparse.Namespace) -> int:
+    from app.services.retention_service import run_retention_cleanup
+
+    session = get_session_factory()()
+    try:
+        result = run_retention_cleanup(session, dry_run=args.dry_run)
+        sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+        return 0
+    finally:
+        session.close()
+
+
+def cmd_apply_tombstones(_args: argparse.Namespace) -> int:
+    from app.services.deletion_service import apply_tombstones
+
+    session = get_session_factory()()
+    try:
+        result = apply_tombstones(session)
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+        return 0
+    finally:
+        session.close()
+
+
+def cmd_process_outbox(_args: argparse.Namespace) -> int:
+    from app.services.email_draft_service import process_pending_outbox
+
+    session = get_session_factory()()
+    try:
+        result = process_pending_outbox(session)
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+        return 0
+    finally:
+        session.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="app.cli", description="Enterprise email harness local CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -102,6 +142,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     status = sub.add_parser("bootstrap-status", help="Show whether administrator bootstrap is completed")
     status.set_defaults(func=cmd_bootstrap_status)
+
+    cleanup = sub.add_parser("retention-cleanup", help="Run retention policy cleanup")
+    cleanup.add_argument("--dry-run", action="store_true")
+    cleanup.set_defaults(func=cmd_retention_cleanup)
+
+    tombstones = sub.add_parser(
+        "apply-tombstones", help="Re-apply permanent deletion tombstones after restore"
+    )
+    tombstones.set_defaults(func=cmd_apply_tombstones)
+
+    outbox = sub.add_parser("process-outbox", help="Process queued outbox items")
+    outbox.set_defaults(func=cmd_process_outbox)
     return parser
 
 

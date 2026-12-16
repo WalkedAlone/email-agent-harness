@@ -26,6 +26,7 @@ npm-debug.log*
 
 # Runtime data and local backups
 runs/
+backups/
 data/emails/
 data/raw/
 *.sqlite

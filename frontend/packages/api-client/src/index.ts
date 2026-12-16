@@ -345,6 +345,19 @@ export interface ModelsInfo {
   };
 }
 
+export interface TrashMessage {
+  id: string;
+  account_id: string;
+  account_email: string | null;
+  thread_id: string | null;
+  subject: string;
+  from_address: string;
+  sent_at: string | null;
+  snippet: string;
+  deleted_at: string | null;
+  deleted_by: string | null;
+}
+
 export interface AttachmentExtraction {
   id: string;
   filename: string;
@@ -729,6 +742,30 @@ export class ApiClient {
 
   updateModelPreference(token: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
     return this.patch("/api/v1/me/model-preferences", body, token);
+  }
+
+  trash(token: string): Promise<TrashMessage[]> {
+    return this.get("/api/v1/trash", token);
+  }
+
+  trashMessage(token: string, messageId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/email/messages/${messageId}`, token);
+  }
+
+  restoreMessage(token: string, messageId: string): Promise<{ message: string }> {
+    return this.post(`/api/v1/trash/${messageId}/restore`, undefined, token);
+  }
+
+  permanentlyDeleteMessage(token: string, messageId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/trash/${messageId}?confirm=true`, token);
+  }
+
+  emptyTrash(token: string): Promise<Record<string, unknown>> {
+    return this.post("/api/v1/trash/empty?confirm=true", undefined, token);
+  }
+
+  exportMyData(token: string): Promise<Record<string, unknown>> {
+    return this.get("/api/v1/me/export", token);
   }
 }
 

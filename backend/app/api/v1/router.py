@@ -11,6 +11,7 @@ from app.api.v1 import (
     drafts,
     email,
     extractions,
+    governance,
     models,
     p2_admin,
     rules,
@@ -27,5 +28,7 @@ api_router.include_router(rules.router)
 api_router.include_router(rules.notifications_router)
 api_router.include_router(models.router)
 api_router.include_router(usage.router)
+api_router.include_router(governance.router)
 api_router.include_router(admin.router)
 api_router.include_router(p2_admin.router)
+api_router.include_router(governance.admin_router)

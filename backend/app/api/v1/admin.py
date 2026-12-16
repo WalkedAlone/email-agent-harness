@@ -173,6 +173,7 @@ def list_audit_logs(
             resource_id=entry.resource_id,
             details=entry.details,
             ip_address=entry.ip_address,
+            request_id=entry.request_id,
             created_at=entry.created_at,
         )
         for entry in entries

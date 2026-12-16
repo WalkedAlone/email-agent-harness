@@ -22,6 +22,7 @@ from app.models.p2 import (
     RuleRun,
     UserModelSetting,
 )
+from app.models.p3 import DataTombstone, DeletionJob, LegalHold
 from app.models.system import SystemSetting
 from app.models.usage import UsageLedger
 from app.models.user import User
@@ -32,6 +33,8 @@ __all__ = [
     "AutomationRule",
     "Base",
     "BootstrapState",
+    "DataTombstone",
+    "DeletionJob",
     "EmailAccount",
     "EmailDraft",
     "EmailMessage",
@@ -39,6 +42,7 @@ __all__ = [
     "ExtractedEvent",
     "ExtractedTask",
     "Invite",
+    "LegalHold",
     "MailboxFolder",
     "ModelCredential",
     "Notification",

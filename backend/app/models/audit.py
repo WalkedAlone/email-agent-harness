@@ -24,4 +24,5 @@ class AuditLog(Base):
     resource_id: Mapped[str] = mapped_column(String(128), nullable=False, default="")
     details: Mapped[dict[str, Any] | None] = mapped_column("metadata", JSON, nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

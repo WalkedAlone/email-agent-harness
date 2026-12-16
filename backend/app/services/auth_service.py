@@ -29,6 +29,7 @@ from app.models.auth import Invite, RefreshToken
 from app.models.user import User
 from app.services.audit_service import record_audit
 from app.services.bootstrap_service import complete_bootstrap
+from app.services.security_policy_service import get_security_policy
 from app.services.user_service import (
     create_user,
     find_user_by_email,
@@ -36,6 +37,8 @@ from app.services.user_service import (
     normalize_email,
     revoke_user_refresh_tokens,
 )
+
+PRIVILEGED_ROLES = {"admin", "compliance_officer", "legal_officer", "system_admin"}
 
 
 @dataclass
@@ -56,10 +59,11 @@ def _request_meta(request: Any | None) -> tuple[str | None, str | None]:
 
 def issue_tokens(db: Session, user: User, request: Any | None = None) -> IssuedTokens:
     settings = get_settings()
+    policy = get_security_policy(db)
     now = utc_now()
     refresh_token = generate_opaque_token()
     expires_at = now + timedelta(hours=settings.refresh_token_hours)
-    max_expiry = now + timedelta(hours=settings.max_session_hours)
+    max_expiry = now + timedelta(hours=int(policy.get("max_session_hours", settings.max_session_hours)))
     if expires_at > max_expiry:
         expires_at = max_expiry
     ip, user_agent = _request_meta(request)
@@ -179,7 +183,12 @@ def login(db: Session, identifier: str, password: str, request: Any | None = Non
             "mfa_required": False,
         }
 
-    if user.role == "admin" and not user.mfa_enabled:
+    security_policy = get_security_policy(db)
+    must_setup_mfa = (
+        (user.role in PRIVILEGED_ROLES and not user.mfa_enabled)
+        or (security_policy.get("require_mfa_for_employees") and not user.mfa_enabled)
+    )
+    if must_setup_mfa:
         token = issue_onboarding_token(user, "mfa_setup")
         db.commit()
         return {
@@ -319,25 +328,32 @@ def rotate_refresh_token(
         token_row.revoked_at = now
         db.commit()
         raise AuthenticationError("Refresh token expired.", code="refresh_token_expired")
-    if now - ensure_utc(token_row.last_used_at) > timedelta(minutes=settings.refresh_idle_minutes):
-        token_row.revoked_at = now
-        db.commit()
-        raise AuthenticationError("Session idle timeout exceeded.", code="session_idle_timeout")
-    if now - ensure_utc(token_row.session_started_at) > timedelta(hours=settings.max_session_hours):
-        token_row.revoked_at = now
-        db.commit()
-        raise AuthenticationError("Maximum session duration exceeded.", code="session_expired")
 
     user = db.get(User, token_row.user_id)
     if user is None or not user.is_active:
         token_row.revoked_at = now
         db.commit()
         raise AuthenticationError("Account is unavailable.", code="account_unavailable")
+    security_policy = get_security_policy(db)
+    idle_minutes = int(
+        security_policy.get("admin_session_idle_minutes", settings.admin_refresh_idle_minutes)
+        if user.role == "admin"
+        else security_policy.get("session_idle_minutes", settings.refresh_idle_minutes)
+    )
+    max_hours = int(security_policy.get("max_session_hours", settings.max_session_hours))
+    if now - ensure_utc(token_row.last_used_at) > timedelta(minutes=idle_minutes):
+        token_row.revoked_at = now
+        db.commit()
+        raise AuthenticationError("Session idle timeout exceeded.", code="session_idle_timeout")
+    if now - ensure_utc(token_row.session_started_at) > timedelta(hours=max_hours):
+        token_row.revoked_at = now
+        db.commit()
+        raise AuthenticationError("Maximum session duration exceeded.", code="session_expired")
 
     token_row.revoked_at = now
     new_refresh = generate_opaque_token()
     expires_at = now + timedelta(hours=settings.refresh_token_hours)
-    max_expiry = ensure_utc(token_row.session_started_at) + timedelta(hours=settings.max_session_hours)
+    max_expiry = ensure_utc(token_row.session_started_at) + timedelta(hours=max_hours)
     if expires_at > max_expiry:
         expires_at = max_expiry
     ip, user_agent = _request_meta(request)
@@ -376,8 +392,18 @@ def revoke_refresh_token(db: Session, raw_token: str | None) -> None:
 
 def create_invite(db: Session, actor: User, email: str, role: str = "employee") -> tuple[Invite, str]:
     settings = get_settings()
-    if role not in {"employee", "admin"}:
-        raise AppError("invalid_role", "Role must be 'employee' or 'admin'.", status_code=400)
+    if role not in {
+        "employee",
+        "admin",
+        "compliance_officer",
+        "legal_officer",
+        "system_admin",
+    }:
+        raise AppError(
+            "invalid_role",
+            "Role must be employee, admin, compliance_officer, legal_officer or system_admin.",
+            status_code=400,
+        )
     email = normalize_email(email)
     if find_user_by_email(db, email) is not None:
         raise ConflictError("A user with this email already exists.", code="email_exists")

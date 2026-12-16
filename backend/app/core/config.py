@@ -91,6 +91,16 @@ class Settings(BaseSettings):
     ocr_max_pages: int = 100
     allow_zip_attachments: bool = False
 
+    # P3: retention, backup, security policy
+    trash_retention_days: int = 30
+    attachment_temp_retention_days: int = 30
+    email_cache_retention_days: int = 30
+    email_metadata_retention_days: int = 180
+    audit_log_retention_days: int = 365
+    backup_retention_days: int = 30
+    admin_refresh_idle_minutes: int = 30
+    require_mfa_for_employees: bool = False
+
     # Gmail OAuth (test/prod projects configured by enterprise later)
     gmail_client_id: str | None = None
     gmail_client_secret: str | None = None

@@ -215,10 +215,15 @@ def list_threads(
     for thread in threads:
         latest_message = db.scalar(
             select(EmailMessage)
-            .where(EmailMessage.thread_id == thread.id)
+            .where(
+                EmailMessage.thread_id == thread.id,
+                EmailMessage.deleted_at.is_(None),
+            )
             .order_by(EmailMessage.sent_at.desc(), EmailMessage.created_at.desc())
             .limit(1)
         )
+        if latest_message is None:
+            continue
         if label and latest_message is not None:
             labels = {str(item).lower() for item in (latest_message.labels or [])}
             if label.lower() not in labels:
@@ -229,7 +234,22 @@ def list_threads(
             db.scalar(
                 select(func.count())
                 .select_from(EmailMessage)
-                .where(EmailMessage.thread_id == thread.id, EmailMessage.is_read.is_(False))
+                .where(
+                    EmailMessage.thread_id == thread.id,
+                    EmailMessage.deleted_at.is_(None),
+                    EmailMessage.is_read.is_(False),
+                )
+            )
+            or 0
+        )
+        visible_count = int(
+            db.scalar(
+                select(func.count())
+                .select_from(EmailMessage)
+                .where(
+                    EmailMessage.thread_id == thread.id,
+                    EmailMessage.deleted_at.is_(None),
+                )
             )
             or 0
         )
@@ -237,7 +257,11 @@ def list_threads(
             db.scalar(
                 select(func.count())
                 .select_from(EmailMessage)
-                .where(EmailMessage.thread_id == thread.id, EmailMessage.has_attachments.is_(True))
+                .where(
+                    EmailMessage.thread_id == thread.id,
+                    EmailMessage.deleted_at.is_(None),
+                    EmailMessage.has_attachments.is_(True),
+                )
             )
             or 0
         )
@@ -248,7 +272,7 @@ def list_threads(
                 "account_email": account_email,
                 "provider_thread_id": thread.provider_thread_id,
                 "subject": latest_message.subject if latest_message else thread.subject_norm,
-                "message_count": thread.message_count,
+                "message_count": visible_count,
                 "unread_count": unread_count,
                 "has_attachments": thread_has_attachments,
                 "last_message_at": thread.last_message_at,
@@ -269,7 +293,10 @@ def get_thread_detail(db: Session, user: User, thread_id: str) -> dict[str, Any]
     messages = list(
         db.scalars(
             select(EmailMessage)
-            .where(EmailMessage.thread_id == thread.id)
+            .where(
+                EmailMessage.thread_id == thread.id,
+                EmailMessage.deleted_at.is_(None),
+            )
             .order_by(EmailMessage.sent_at.asc(), EmailMessage.created_at.asc())
         ).all()
     )
@@ -321,7 +348,10 @@ def list_messages(
     if not ids:
         return []
     account_by_id = {account.id: account for account in accounts}
-    stmt = select(EmailMessage).where(EmailMessage.account_id.in_(ids))
+    stmt = select(EmailMessage).where(
+        EmailMessage.account_id.in_(ids),
+        EmailMessage.deleted_at.is_(None),
+    )
     if folder_id:
         stmt = stmt.where(EmailMessage.folder_id == folder_id)
     if thread_id:
@@ -357,7 +387,10 @@ def _candidate_messages(
     ids = [account.id for account in accounts]
     if not ids:
         return []
-    stmt = select(EmailMessage).where(EmailMessage.account_id.in_(ids))
+    stmt = select(EmailMessage).where(
+        EmailMessage.account_id.in_(ids),
+        EmailMessage.deleted_at.is_(None),
+    )
     if folder_role:
         stmt = stmt.join(MailboxFolder, EmailMessage.folder_id == MailboxFolder.id).where(
             MailboxFolder.role == folder_role

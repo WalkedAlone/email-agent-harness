@@ -2,7 +2,9 @@
 
 企业内部使用的邮件智能体 Harness：员工可自行接入多个邮箱，通过公司默认模型（DeepSeek）或管理员允许的个人 BYOK 模型完成邮件分诊、摘要、搜索问答、草稿与确认发送等能力。
 
-> 当前阶段：**P2 已完成**（草稿与确认发送/Outbox、基础规则、附件解析与本地 OCR 接入、待办/日程提取、员工 BYOK、PII 脱敏、用量与配额报表）。详细设计见 [`docs/enterprise-harness-design.md`](docs/enterprise-harness-design.md)（v1.1 设计定稿）。
+> 当前阶段：**P3 已完成**（数据保留与删除/恢复、法律保全预留与删除拦截、审计增强与导出、MFA/会话安全策略、Linux Docker 部署/备份/恢复/升级脚本、回归测试）。详细设计见 [`docs/enterprise-harness-design.md`](docs/enterprise-harness-design.md)（v1.1 设计定稿）。
+>
+> P2 已支持：草稿与确认发送/Outbox、基础规则、附件解析与本地 OCR 接入、待办/日程提取、员工 BYOK、PII 脱敏、用量与配额报表。
 >
 > P1 已支持：Mock 演示邮箱、Gmail OAuth 接入框架、国内企业邮箱 IMAP 接入、QQ/163/126 私人邮箱预设与自定义 IMAP 接入、首次 90 天 + 增量同步、统一收件箱/线程视图、跨账号 BM25 搜索（含中文摘要）、AI 分诊/线程摘要/每日摘要/带引用搜索问答、DeepSeek/OpenAI 兼容模型网关、用量账本；前端员工端已提供邮箱账号、收件箱、线程详情、搜索问答和用量页面。
 
@@ -141,6 +143,23 @@ Docker Compose 配置校验：
 ```bash
 docker compose -f deploy/docker-compose.yml config
 ```
+
+## P3 已实现能力（治理、安全与交付）
+
+- 回收站与删除：邮件移入回收站、恢复、永久删除；永久删除级联清理附件文本与派生日程/待办，并写入 `data_tombstones`；空回收站与管理员批量删除（需二次确认）
+- 法律保全预留：管理员发起、合规负责人审批、管理员申请解除、法务负责人审批；处于保全（含待审批/解除待审批）的数据禁止删除，流程与操作全部审计
+- 数据保留策略：管理员可配置回收站、附件/OCR 临时数据、邮件缓存、邮件元数据、审计日志、备份保留天数；`python -m app.cli retention-cleanup` 或管理员接口执行，支持 dry-run；受法律保全的数据跳过并计数
+- 备份/恢复不复活：`deploy/scripts/backup.sh|ps1` 生成 PostgreSQL dump、MinIO 卷归档与墓碑导出；`restore.sh|ps1` 恢复后自动执行 `apply-tombstones` 清理已永久删除数据
+- 审计增强：审计记录请求 ID（`request_id`），支持管理员按 JSONL/CSV 导出并可按动作/时间过滤
+- 用户数据导出：`GET /api/v1/me/export` 导出个人资料、邮箱、邮件、草稿、规则、抽取与用量；前端回收站页提供“导出我的数据”
+- 安全策略加固：管理员可配置员工强制 MFA、普通用户/管理员空闲超时、最大会话时长；管理员/合规/法务/系统管理员角色强制 MFA；角色扩展支持合规与法务审批隔离
+- 企业内网交付脚本：安装、升级（升级前自动备份）、健康检查、配置预检、备份/恢复、Nginx TLS 反向代理模板；部署说明见 [`deploy/README.md`](deploy/README.md)
+- 新增员工端页面：`/trash`（回收站、恢复/永久删除/清空、数据导出）；线程详情页支持“移入回收站”
+
+### P3 新增主要接口
+
+- 用户：`GET /api/v1/trash`、`DELETE /api/v1/email/messages/{id}`、`POST /api/v1/trash/{id}/restore`、`DELETE /api/v1/trash/{id}?confirm=true`、`POST /api/v1/trash/empty?confirm=true`、`GET /api/v1/me/export`、`GET /api/v1/retention`
+- 管理员：`GET/PATCH /api/v1/admin/retention-policy`、`POST /api/v1/admin/retention/run`、`GET /api/v1/admin/deletion-jobs`、`POST /api/v1/admin/deletions/batch`、`GET/POST /api/v1/admin/legal-holds`、保全审批/解除接口、`GET/PATCH /api/v1/admin/security-policy`、`GET /api/v1/admin/tombstones`、`GET /api/v1/admin/audit-logs/export`
 
 ## P2 已实现能力（发送、规则、附件、抽取、BYOK 与用量）
 

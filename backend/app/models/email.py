@@ -155,6 +155,8 @@ class EmailMessage(Base):
     triage_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     triage_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
     triage_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
