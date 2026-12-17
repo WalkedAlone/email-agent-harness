@@ -209,6 +209,25 @@ class MockProvider:
             qa_reply = self._qa_reply(joined)
             if qa_reply:
                 return qa_reply
+        if "multi-turn email assistant" in lowered or "long-term memory:" in lowered:
+            chinese = bool(re.search(r"[\u4e00-\u9fff]", joined))
+            question_match = re.search(r"(?im)^Question:\s*(.+)$", joined)
+            question = question_match.group(1).strip() if question_match else ""
+            memory_match = re.search(r"(?s)Long-term memory:\s*(.*?)\n\n", joined)
+            memory_text = (memory_match.group(1).strip() if memory_match else "")
+            if chinese:
+                reply = (
+                    f"Mock 对话回复：已结合当前会话的短期对话记忆处理“{question[:80]}”。"
+                    if question
+                    else "Mock 对话回复：已结合当前会话的短期对话记忆。"
+                )
+                if memory_text and memory_text != "(empty)":
+                    reply += " 已参考长期记忆。"
+                return reply
+            return (
+                "Mock chat reply: handled with short-term conversation memory"
+                + (" and long-term memory." if memory_text and memory_text != "(empty)" else ".")
+            )
         ids = re.findall(r"message_id:\s*([A-Za-z0-9_-]+)", joined, flags=re.IGNORECASE)
         if ids:
             citations = " ".join(f"[{item}]" for item in dict.fromkeys(ids[:3]))
@@ -422,6 +441,7 @@ def build_model_gateway(settings: Settings | None = None) -> ModelGateway:
         "email_qa": settings.email_qa_model or settings.default_model,
         "draft": settings.draft_model or settings.default_model,
         "extraction": settings.extraction_model or settings.default_model,
+        "chat": settings.chat_model or settings.default_model,
     }
     return ModelGateway(
         default_model=settings.default_model,

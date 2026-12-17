@@ -70,10 +70,14 @@ export default function InboxPage() {
   const [digestLoading, setDigestLoading] = useState(false);
   const [error, setError] = useState("");
 
-  async function loadThreads(accountFilter = selectedAccount, unreadFilter = unreadOnly) {
+  async function loadThreads(
+    accountFilter = selectedAccount,
+    unreadFilter = unreadOnly,
+    silent = false,
+  ) {
     const token = requireAccessToken();
     if (!token) return;
-    setLoading(true);
+    if (!silent) setLoading(true);
     try {
       const client = createApiClient();
       const [accountList, threadList] = await Promise.all([
@@ -88,9 +92,9 @@ export default function InboxPage() {
       setThreads(threadList);
       setError("");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : t("loadFailed"));
+      if (!silent) setError(caught instanceof Error ? caught.message : t("loadFailed"));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
@@ -98,6 +102,16 @@ export default function InboxPage() {
     void loadThreads();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadThreads(selectedAccount, unreadOnly, true);
+      }
+    }, 30000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedAccount, unreadOnly]);
 
   async function syncAll() {
     const token = getAccessToken();
@@ -112,12 +126,24 @@ export default function InboxPage() {
       const client = createApiClient();
       let created = 0;
       let updated = 0;
+      let triaged = 0;
+      let summarized = 0;
+      let tasks = 0;
+      let events = 0;
       for (const account of accounts) {
         const result = await client.syncAccount(token, account.id);
         created += result.messages_created;
         updated += result.messages_updated;
+        triaged += result.auto_triaged ?? 0;
+        summarized += result.auto_summarized ?? 0;
+        tasks += result.tasks_created ?? 0;
+        events += result.events_created ?? 0;
       }
-      toast.success("同步完成", `新增 ${created} 封邮件，更新 ${updated} 封邮件。`);
+      const automatic =
+        triaged || summarized || tasks || events
+          ? `；自动分诊 ${triaged} 封、生成摘要 ${summarized} 个会话、待办候选 ${tasks} 个、日程候选 ${events} 个`
+          : "";
+      toast.success("同步完成", `新增 ${created} 封邮件，更新 ${updated} 封邮件${automatic}。`);
       await loadThreads();
     } catch (caught) {
       const detail = caught instanceof Error ? caught.message : t("loadFailed");
@@ -155,7 +181,7 @@ export default function InboxPage() {
       <PageHeader
         icon="inbox"
         title={t("inbox")}
-        description="聚合所有已绑定邮箱的邮件会话，支持 AI 分诊、摘要与跨账号追踪。"
+        description="聚合所有已绑定邮箱的邮件会话；后台定时接收新邮件并自动分诊、生成摘要与待办/日程候选，页面每 30 秒静默刷新。"
         actions={
           <>
             <Button

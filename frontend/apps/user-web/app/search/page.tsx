@@ -22,6 +22,7 @@ import {
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { ChatDialog, type ChatReference } from "@/components/chat-dialog";
 import { useI18n } from "@/lib/i18n";
 import { getAccessToken, requireAccessToken } from "@/lib/session";
 
@@ -38,6 +39,8 @@ export default function SearchPage() {
   const [searched, setSearched] = useState(false);
   const [searchBusy, setSearchBusy] = useState(false);
   const [askBusy, setAskBusy] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [references, setReferences] = useState<ChatReference[]>([]);
 
   useEffect(() => {
     const token = requireAccessToken();
@@ -74,6 +77,11 @@ export default function SearchPage() {
         limit: 20,
       });
       setResults(response.results);
+      setReferences((items) =>
+        items.filter((reference) =>
+          response.results.some((item) => item.message_id === reference.id),
+        ),
+      );
       if (response.results.length === 0) {
         setResults([]);
       }
@@ -108,12 +116,34 @@ export default function SearchPage() {
     }
   }
 
+  function toggleReference(item: SearchResultItem) {
+    setReferences((current) => {
+      if (current.some((reference) => reference.id === item.message_id)) {
+        return current.filter((reference) => reference.id !== item.message_id);
+      }
+      if (current.length >= 10) {
+        toast.warning("最多引用 10 封邮件", "请先取消部分已选邮件。");
+        return current;
+      }
+      return [...current, { id: item.message_id, subject: item.subject }];
+    });
+  }
+
   return (
     <main className="page">
       <PageHeader
         icon="sparkles"
         title={t("searchTitle")}
         description="跨邮箱检索邮件正文与附件文本，或让 AI 阅读相关邮件并给出带引用的回答。"
+        actions={
+          <Button
+            variant="secondary"
+            icon="message-square"
+            onClick={() => setChatOpen(true)}
+          >
+            对话与记忆
+          </Button>
+        }
       />
 
       <Card className="search-hero">
@@ -170,6 +200,15 @@ export default function SearchPage() {
             </Button>
             <Button icon="sparkles" loading={askBusy} onClick={() => void doAsk()}>
               {askBusy ? "思考中..." : t("askAI")}
+            </Button>
+            <Button
+              variant="secondary"
+              icon="message-square"
+              onClick={() => setChatOpen(true)}
+            >
+              {references.length > 0
+                ? `引用对话（${references.length}/10）`
+                : "开启对话"}
             </Button>
           </div>
         </div>
@@ -308,7 +347,18 @@ export default function SearchPage() {
         <div className="mt-5">
           <div className="flex justify-between items-center gap-3 mb-3">
             <h2 style={{ fontSize: 16 }}>{t("searchResults")}</h2>
-            <span className="text-sm text-muted">共 {results.length} 条结果</span>
+            <div className="flex gap-2 items-center wrap">
+              <span className="text-sm text-muted">
+                共 {results.length} 条结果 · 已选引用 {references.length}/10
+              </span>
+              <Button
+                size="sm"
+                icon="message-square"
+                onClick={() => setChatOpen(true)}
+              >
+                用所选邮件对话
+              </Button>
+            </div>
           </div>
           <div className="stack">
             {results.map((item) => (
@@ -327,6 +377,16 @@ export default function SearchPage() {
                     </div>
                   </div>
                   <div className="flex gap-2 items-center">
+                    <label className="checkbox-row">
+                      <input
+                        type="checkbox"
+                        checked={references.some(
+                          (reference) => reference.id === item.message_id,
+                        )}
+                        onChange={() => toggleReference(item)}
+                      />
+                      引用
+                    </label>
                     <Badge tone="primary">相关度 {Math.round(item.score * 100) / 100}</Badge>
                     <span className="text-xs text-faint">{formatDateTime(item.sent_at)}</span>
                   </div>
@@ -353,6 +413,14 @@ export default function SearchPage() {
           />
         </Card>
       ) : null}
+
+      <ChatDialog
+        open={chatOpen}
+        onClose={() => setChatOpen(false)}
+        initialReferences={references}
+        initialScope={scope}
+        initialAccountIds={scope === "selected" ? selectedIds : []}
+      />
     </main>
   );
 }

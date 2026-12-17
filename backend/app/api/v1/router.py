@@ -8,6 +8,7 @@ from app.api.v1 import (
     admin,
     attachments,
     auth,
+    chat,
     drafts,
     email,
     extractions,
@@ -24,6 +25,7 @@ api_router.include_router(email.router)
 api_router.include_router(drafts.router)
 api_router.include_router(attachments.router)
 api_router.include_router(extractions.router)
+api_router.include_router(chat.router)
 api_router.include_router(rules.router)
 api_router.include_router(rules.notifications_router)
 api_router.include_router(models.router)

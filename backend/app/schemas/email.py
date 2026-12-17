@@ -161,6 +161,10 @@ class SyncResponse(BaseModel):
     messages_updated: int
     threads_created: int
     attachments_created: int
+    auto_triaged: int = 0
+    auto_summarized: int = 0
+    tasks_created: int = 0
+    events_created: int = 0
     status: str
     last_sync_at: datetime | None = None
 

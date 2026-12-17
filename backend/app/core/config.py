@@ -101,6 +101,17 @@ class Settings(BaseSettings):
     admin_refresh_idle_minutes: int = 30
     require_mfa_for_employees: bool = False
 
+    # P4: automatic mailbox polling, auto analysis and chat memory
+    auto_sync_enabled: bool = True
+    auto_sync_interval_seconds: int = 60
+    auto_sync_initial_delay_seconds: int = 10
+    auto_analyze_new_messages: bool = True
+    auto_analyze_max_messages_per_sync: int = 5
+    chat_short_term_window: int = 12
+    chat_max_reference_emails: int = 10
+    chat_long_term_memory_limit: int = 50
+    chat_model: str | None = None
+
     # Heuristic natural-language date/time extraction from email text.
     local_timezone_offset_minutes: int = 480
 

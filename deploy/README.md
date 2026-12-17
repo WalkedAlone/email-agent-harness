@@ -38,6 +38,8 @@ Windows 可使用 `deploy\scripts\backup.ps1` 与 `deploy\scripts\restore.ps1 -B
 - **Gmail OAuth（同步 + 发信）**：在 `.env` 设置 `HARNESS_GMAIL_CLIENT_ID`、`HARNESS_GMAIL_CLIENT_SECRET`，并在 Google Cloud Console 启用 Gmail API、配置 OAuth 同意屏幕。生产环境需将回调地址设置为公网 HTTPS 地址（示例：`https://mail.example.com/accounts/gmail/callback`），并同步设置 `HARNESS_GMAIL_REDIRECT_URI`；该路径由前端 `user-web` 提供，Nginx 仅需保持现有 `/` 反向代理与 HTTPS 转发。`HARNESS_GMAIL_SCOPES` 默认包含 `gmail.readonly` 与 `gmail.send`；修改环境变量后重建 backend 容器。
 - **Gmail 应用专用密码**：无需 Google Cloud 项目，在 Google 账号开启两步验证生成应用专用密码后，在页面“邮箱账号 → IMAP / SMTP 邮箱”选择“Gmail（应用专用密码）”预设即可。
 - **时间解析时区**：`HARNESS_LOCAL_TIMEZONE_OFFSET_MINUTES` 默认 `480`（UTC+8），用于解析邮件正文中的相对日期/时间和无时区时间；海外部署请按目标时区设置固定偏移量（不支持夏令时自动切换）。
+- **自动收信与自动分析**：默认开启后台轮询（`HARNESS_AUTO_SYNC_ENABLED=true`、`HARNESS_AUTO_SYNC_INTERVAL_SECONDS=60`、`HARNESS_AUTO_SYNC_INITIAL_DELAY_SECONDS=10`）和自动分析（`HARNESS_AUTO_ANALYZE_NEW_MESSAGES=true`、`HARNESS_AUTO_ANALYZE_MAX_MESSAGES_PER_SYNC=5`）。自动分析会对新入站邮件调用模型执行分诊、摘要与待办/日程提取，会产生额外模型 Token 消耗；如使用外部模型请评估配额，可通过环境变量关闭或调小每轮数量。后台任务随 backend 进程启动，建议单 worker 运行（当前 Docker 配置为单进程）；多 worker 时会重复轮询（数据库去重仍生效）。
+- **对话与记忆**：`HARNESS_CHAT_SHORT_TERM_WINDOW=12`（短期记忆消息条数）、`HARNESS_CHAT_MAX_REFERENCE_EMAILS=10`（单轮最多引用邮件数）、`HARNESS_CHAT_LONG_TERM_MEMORY_LIMIT=50`（注入提示词的长期记忆条数上限），可用 `HARNESS_CHAT_MODEL` 单独指定聊天模型；聊天会话与长期记忆存储在 PostgreSQL，迁移 `0006_chat_memory` 自动创建对应表。
 - 升级到包含迁移 `0005_p4_refinements` 的版本后，后端启动时会自动添加提取项软删除字段并把 Outbox 的草稿外键调整为 `SET NULL`（已发送草稿会被物理清理，Outbox 历史保留）。
 
 ## 定期维护

@@ -1,0 +1,95 @@
+"""Schemas for multi-turn email chat, memory and referenced email Q&A."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from app.schemas.email import Citation, ModelUsageResponse, SearchScope
+
+ChatKind = Literal["search", "email"]
+MemoryKind = Literal["fact", "preference", "instruction"]
+
+
+class ChatConversationCreateRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    kind: ChatKind = "search"
+    scope: SearchScope = "primary"
+    account_ids: list[str] = []
+    thread_id: str | None = None
+    message_id: str | None = None
+
+
+class ChatConversationUpdateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+
+
+class ChatConversationResponse(BaseModel):
+    id: str
+    title: str
+    kind: str
+    scope: str
+    account_ids: list[str] = []
+    thread_id: str | None = None
+    message_id: str | None = None
+    message_count: int = 0
+    last_message_preview: str = ""
+    created_at: datetime
+    updated_at: datetime
+
+
+class ChatMessageResponse(BaseModel):
+    id: str
+    conversation_id: str
+    role: str
+    content: str
+    citations: list[Citation] = []
+    referenced_message_ids: list[str] = []
+    referenced_messages: list[Citation] = []
+    model: str | None = None
+    usage: ModelUsageResponse | None = None
+    created_at: datetime
+
+
+class ChatConversationDetailResponse(ChatConversationResponse):
+    messages: list[ChatMessageResponse] = []
+
+
+class ChatSendRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=4000)
+    reference_message_ids: list[str] = Field(default_factory=list)
+    scope: SearchScope | None = None
+    account_ids: list[str] | None = None
+    save_to_long_term_memory: bool = False
+
+
+class ChatSendResponse(BaseModel):
+    conversation: ChatConversationResponse
+    user_message: ChatMessageResponse
+    assistant_message: ChatMessageResponse
+    citations: list[Citation] = []
+    referenced_messages: list[Citation] = []
+    model: str | None = None
+    usage: ModelUsageResponse | None = None
+
+
+class ChatMemoryCreateRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=4000)
+    kind: MemoryKind = "fact"
+    source_conversation_id: str | None = None
+
+
+class ChatMemoryUpdateRequest(BaseModel):
+    content: str | None = Field(default=None, min_length=1, max_length=4000)
+    kind: MemoryKind | None = None
+
+
+class ChatMemoryResponse(BaseModel):
+    id: str
+    content: str
+    kind: str
+    source_conversation_id: str | None = None
+    created_at: datetime
+    updated_at: datetime

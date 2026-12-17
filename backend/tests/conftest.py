@@ -12,6 +12,8 @@ os.environ["HARNESS_DATABASE_URL"] = f"sqlite+pysqlite:///{(_TEST_DIR / 'test.db
 os.environ["HARNESS_SECRET_KEY"] = "test-secret-key-for-unit-tests-only"
 os.environ["HARNESS_LOG_LEVEL"] = "ERROR"
 os.environ["HARNESS_LOGIN_RATE_LIMIT_PER_MINUTE"] = "1000"
+os.environ["HARNESS_AUTO_SYNC_ENABLED"] = "false"
+os.environ["HARNESS_AUTO_ANALYZE_NEW_MESSAGES"] = "false"
 
 
 @pytest.fixture()

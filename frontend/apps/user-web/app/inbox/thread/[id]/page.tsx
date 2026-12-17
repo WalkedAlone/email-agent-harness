@@ -19,6 +19,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
+import { ChatDialog } from "@/components/chat-dialog";
 import { useI18n } from "@/lib/i18n";
 import { getAccessToken, requireAccessToken } from "@/lib/session";
 
@@ -101,6 +102,10 @@ export default function ThreadDetailPage() {
   const [extractBusyId, setExtractBusyId] = useState<string | null>(null);
   const [attachmentBusyId, setAttachmentBusyId] = useState<string | null>(null);
   const [deleteBusyId, setDeleteBusyId] = useState<string | null>(null);
+  const [chatContext, setChatContext] = useState<{
+    threadId?: string;
+    messageId?: string;
+  } | null>(null);
 
   const load = useCallback(async () => {
     const token = requireAccessToken();
@@ -294,6 +299,13 @@ export default function ThreadDetailPage() {
                 </h1>
               </div>
               <div className="page-actions">
+                <Button
+                  variant="secondary"
+                  icon="message-square"
+                  onClick={() => setChatContext({ threadId })}
+                >
+                  开启对话
+                </Button>
                 <Button icon="sparkles" loading={summaryBusy} onClick={() => void summarize()}>
                   {summaryBusy ? t("summarizing") : t("summarize")}
                 </Button>
@@ -365,6 +377,14 @@ export default function ThreadDetailPage() {
                     </div>
                   </div>
                   <div className="message-actions">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon="message-square"
+                      onClick={() => setChatContext({ messageId: item.id })}
+                    >
+                      对话
+                    </Button>
                     <Button
                       variant="ghost"
                       size="sm"
@@ -479,6 +499,14 @@ export default function ThreadDetailPage() {
           </div>
         </>
       ) : null}
+
+      <ChatDialog
+        open={chatContext !== null}
+        onClose={() => setChatContext(null)}
+        initialThreadId={chatContext?.threadId ?? null}
+        initialMessageId={chatContext?.messageId ?? null}
+        initialTitle={detail?.subject || "邮件对话"}
+      />
     </main>
   );
 }

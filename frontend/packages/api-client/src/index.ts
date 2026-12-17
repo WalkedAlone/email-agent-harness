@@ -129,6 +129,10 @@ export interface SyncResult {
   messages_updated: number;
   threads_created: number;
   attachments_created: number;
+  auto_triaged?: number;
+  auto_summarized?: number;
+  tasks_created?: number;
+  events_created?: number;
   status: string;
   last_sync_at: string | null;
 }
@@ -193,6 +197,56 @@ export interface ThreadSummaryResult {
   model: string | null;
   usage: ModelUsage | null;
   updated_at: string | null;
+}
+
+export interface ChatConversation {
+  id: string;
+  title: string;
+  kind: string;
+  scope: string;
+  account_ids: string[];
+  thread_id: string | null;
+  message_id: string | null;
+  message_count: number;
+  last_message_preview: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversation_id: string;
+  role: string;
+  content: string;
+  citations: Citation[];
+  referenced_message_ids: string[];
+  referenced_messages: Citation[];
+  model: string | null;
+  usage: ModelUsage | null;
+  created_at: string;
+}
+
+export interface ChatConversationDetail extends ChatConversation {
+  messages: ChatMessage[];
+}
+
+export interface ChatMemory {
+  id: string;
+  content: string;
+  kind: string;
+  source_conversation_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatSendResult {
+  conversation: ChatConversation;
+  user_message: ChatMessage;
+  assistant_message: ChatMessage;
+  citations: Citation[];
+  referenced_messages: Citation[];
+  model: string | null;
+  usage: ModelUsage | null;
 }
 
 export interface DigestResult {
@@ -804,6 +858,77 @@ export class ApiClient {
 
   digest(token: string, body: Record<string, unknown> = {}): Promise<DigestResult> {
     return this.post("/api/v1/email/digest", body, token);
+  }
+
+  chatConversations(token: string): Promise<ChatConversation[]> {
+    return this.get("/api/v1/chat/conversations", token);
+  }
+
+  createChatConversation(
+    token: string,
+    body: {
+      title?: string;
+      kind?: "search" | "email";
+      scope?: string;
+      account_ids?: string[];
+      thread_id?: string;
+      message_id?: string;
+    },
+  ): Promise<ChatConversation> {
+    return this.post("/api/v1/chat/conversations", body, token);
+  }
+
+  chatConversation(token: string, conversationId: string): Promise<ChatConversationDetail> {
+    return this.get(`/api/v1/chat/conversations/${conversationId}`, token);
+  }
+
+  updateChatConversation(
+    token: string,
+    conversationId: string,
+    body: { title: string },
+  ): Promise<ChatConversation> {
+    return this.patch(`/api/v1/chat/conversations/${conversationId}`, body, token);
+  }
+
+  deleteChatConversation(token: string, conversationId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/chat/conversations/${conversationId}`, token);
+  }
+
+  sendChatMessage(
+    token: string,
+    conversationId: string,
+    body: {
+      content: string;
+      reference_message_ids?: string[];
+      scope?: string;
+      account_ids?: string[];
+      save_to_long_term_memory?: boolean;
+    },
+  ): Promise<ChatSendResult> {
+    return this.post(`/api/v1/chat/conversations/${conversationId}/messages`, body, token);
+  }
+
+  chatMemories(token: string): Promise<ChatMemory[]> {
+    return this.get("/api/v1/chat/memories", token);
+  }
+
+  createChatMemory(
+    token: string,
+    body: { content: string; kind?: string; source_conversation_id?: string },
+  ): Promise<ChatMemory> {
+    return this.post("/api/v1/chat/memories", body, token);
+  }
+
+  updateChatMemory(
+    token: string,
+    memoryId: string,
+    body: { content?: string; kind?: string },
+  ): Promise<ChatMemory> {
+    return this.patch(`/api/v1/chat/memories/${memoryId}`, body, token);
+  }
+
+  deleteChatMemory(token: string, memoryId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/chat/memories/${memoryId}`, token);
   }
 
   usage(token: string): Promise<UsageSummary> {

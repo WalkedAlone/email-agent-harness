@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from typing import Any
 
@@ -33,6 +34,7 @@ from app.services.audit_service import record_audit
 from app.services.email_account_service import get_owned_account
 
 _SUBJECT_PREFIX = re.compile(r"^\s*(re|fwd?|回复|转发)\s*[:：]\s*", re.IGNORECASE)
+logger = logging.getLogger(__name__)
 
 
 def normalize_subject(subject: str) -> str:
@@ -213,6 +215,62 @@ def _upsert_message(
     return created, bool(thread_created), attachments_created, message
 
 
+def _auto_analyze_new_messages(
+    db: Session, user: User, created_inbox: list[tuple[str, float]]
+) -> dict[str, int]:
+    settings = get_settings()
+    result = {
+        "auto_triaged": 0,
+        "auto_summarized": 0,
+        "tasks_created": 0,
+        "events_created": 0,
+    }
+    if not settings.auto_analyze_new_messages or not created_inbox:
+        return result
+    max_messages = max(0, settings.auto_analyze_max_messages_per_sync)
+    if max_messages == 0:
+        return result
+
+    from app.services import email_ai_service, extraction_service
+
+    ordered = sorted(created_inbox, key=lambda item: item[1], reverse=True)[:max_messages]
+    thread_ids: list[str] = []
+    for message_id, _sent_ts in ordered:
+        try:
+            message = db.get(EmailMessage, message_id)
+            if message is not None and message.thread_id and message.thread_id not in thread_ids:
+                thread_ids.append(message.thread_id)
+            email_ai_service.triage_message(db, user, message_id)
+            result["auto_triaged"] += 1
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            logger.warning(
+                "auto_triage_failed",
+                extra={"message_id": message_id, "error": str(exc)[:300]},
+            )
+        try:
+            extracted = extraction_service.extract_message(db, user, message_id)
+            result["tasks_created"] += len(extracted.get("tasks") or [])
+            result["events_created"] += len(extracted.get("events") or [])
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            logger.warning(
+                "auto_extract_failed",
+                extra={"message_id": message_id, "error": str(exc)[:300]},
+            )
+    for thread_id in thread_ids:
+        try:
+            email_ai_service.summarize_thread(db, user, thread_id)
+            result["auto_summarized"] += 1
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            logger.warning(
+                "auto_summarize_failed",
+                extra={"thread_id": thread_id, "error": str(exc)[:300]},
+            )
+    return result
+
+
 def sync_account(
     db: Session,
     user: User,
@@ -238,7 +296,12 @@ def sync_account(
         "threads_created": 0,
         "attachments_created": 0,
         "folders_synced": 0,
+        "auto_triaged": 0,
+        "auto_summarized": 0,
+        "tasks_created": 0,
+        "events_created": 0,
     }
+    created_inbox: list[tuple[str, float]] = []
     current_cursor: SyncCursor | None = None
     try:
         folders = ensure_folders(db, account, connector, context)
@@ -285,6 +348,13 @@ def sync_account(
                         from app.services.rule_service import evaluate_rules_for_message
 
                         evaluate_rules_for_message(db, user, message)
+                        if folder.role == "inbox":
+                            sent_ts = (
+                                ensure_utc(message.sent_at).timestamp()
+                                if message.sent_at
+                                else utc_now().timestamp()
+                            )
+                            created_inbox.append((message.id, sent_ts))
                     else:
                         counts["messages_updated"] += 1
                     if thread_created:
@@ -316,6 +386,10 @@ def sync_account(
         account.last_sync_at = now
         account.status = "connected"
         account.sync_error = None
+        db.commit()
+        # Run expensive model analysis after the core sync commit so failures
+        # never lose sync cursors or newly stored messages.
+        counts.update(_auto_analyze_new_messages(db, user, created_inbox))
         record_audit(
             db,
             "email.account_synced",

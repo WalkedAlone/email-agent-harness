@@ -6,6 +6,8 @@
 >
 > P2 已支持：草稿与确认发送/Outbox（发送成功后草稿自动物理删除并保留 Outbox 记录，也支持手动删除未发送草稿）、基础规则、附件解析与本地 OCR 接入、待办/日程提取（自动解析邮件正文中的相对/绝对时间与时间段，支持软删除与恢复）、员工 BYOK、PII 脱敏、用量与配额报表。
 >
+> P4 已支持：后台定时自动同步新邮件；新入站邮件自动分诊（紧急程度）、生成线程摘要并创建待确认的待办/日程候选；搜索问答与邮件对话支持短期会话记忆、长期记忆管理、邮件/线程直接开启对话，并最多引用 10 封邮件问答。
+>
 > P1 已支持：Mock 演示邮箱、Gmail OAuth（同步+发信）与 Gmail 应用专用密码 IMAP/SMTP 预设、国内企业邮箱 IMAP 接入、QQ/163/126 私人邮箱预设与自定义 IMAP 接入、首次 90 天 + 增量同步、统一收件箱/线程视图、跨账号 BM25 搜索（含中文摘要）、AI 分诊/线程摘要/每日摘要/带引用搜索问答、DeepSeek/OpenAI 兼容模型网关、用量账本；前端员工端已提供邮箱账号、收件箱、线程详情、搜索问答和用量页面。
 >
 > 前端界面已升级为完整设计系统：明暗双主题、响应式侧边栏应用外壳、统一组件库（按钮/表单/卡片/徽标/表格/Toast/确认弹窗/骨架屏/空状态）与自绘图标集，覆盖员工端全部页面与管理控制台。
@@ -196,12 +198,33 @@ docker compose -f deploy/docker-compose.yml --profile ocr up -d ocr
 - 模型：`GET /api/v1/models`、`GET/POST/DELETE /api/v1/me/model-credentials`、`PATCH /api/v1/me/model-preferences`、管理员 `GET/PATCH /api/v1/admin/model-policy`
 - 用量：`GET /api/v1/usage/report`、管理员 `GET /api/v1/admin/usage-report`
 
+## P4 自动化收信与对话记忆
+
+- **后台自动同步**：后端启动时创建轮询任务，默认每 60 秒同步所有启用且状态正常的邮箱（`HARNESS_AUTO_SYNC_ENABLED`、`HARNESS_AUTO_SYNC_INTERVAL_SECONDS`、`HARNESS_AUTO_SYNC_INITIAL_DELAY_SECONDS`）；手动点击同步仍可立即触发。收件箱页面每 30 秒静默刷新列表。
+- **新邮件自动分析**：同步完成后，对本次新增的收件箱邮件（按时间倒序，默认最多 `HARNESS_AUTO_ANALYZE_MAX_MESSAGES_PER_SYNC=5` 封）自动执行：
+  - AI 分诊（`urgent/normal/ignore` + 理由 + 置信度）写入邮件，收件箱/工作台显示紧急徽标；
+  - 调用待办/日程提取生成 `candidate` 状态的待办与会议候选，用户可在“待办与日程”页面确认、忽略、删除或恢复；
+  - 为涉及的邮件线程自动生成/更新 AI 摘要；
+  - 分析在核心同步提交后执行，单封失败不会影响已同步邮件与游标；同步响应返回 `auto_triaged / auto_summarized / tasks_created / events_created`。
+- **多轮对话与记忆**：
+  - **短期记忆**：每个会话的所有消息保存在 `chat_messages`，调用模型时自动带入当前会话最近 `HARNESS_CHAT_SHORT_TERM_WINDOW=12` 条消息，支持连续追问；
+  - **长期记忆**：`chat_memories` 按用户保存事实/偏好/指令，自动注入每次对话的系统提示；支持在对话框“长期记忆”面板新增/删除、将 AI 回复“保存为长期记忆”，或在发送时勾选“同时保存到长期记忆”；
+  - **搜索/问答对话**：搜索页可勾选最多 10 封结果邮件作为引用（`HARNESS_CHAT_MAX_REFERENCE_EMAILS=10`）后开启对话；未手动引用时按问题自动检索相关邮件（最多 10 封），并保留上一轮引用用于追问；回答带引用邮件链接；
+  - **邮件直接对话**：邮件线程页支持“开启对话”（整线程上下文）及每封邮件“对话”（单封邮件上下文）；
+  - **默认模型路由**：聊天使用模型任务 `chat`，支持 `HARNESS_CHAT_MODEL` 单独指定模型，默认跟随公司默认模型或员工 BYOK 模型。
+
+### P4 新增主要接口
+
+- 对话：`GET/POST /api/v1/chat/conversations`、`GET/PATCH/DELETE /api/v1/chat/conversations/{id}`、`POST /api/v1/chat/conversations/{id}/messages`
+- 长期记忆：`GET/POST /api/v1/chat/memories`、`PATCH/DELETE /api/v1/chat/memories/{id}`
+- 同步响应新增：`auto_triaged`、`auto_summarized`、`tasks_created`、`events_created`
+
 ## P1 已实现能力（邮箱接入与只读 AI）
 
 - 邮箱账号：单用户最多 5 个邮箱（可配置），Mock 演示邮箱 / Gmail OAuth（同步+发信） / Gmail 应用专用密码（IMAP+SMTP）预设 / 阿里、腾讯、网易、飞书 IMAP 配置档案，以及 QQ、163、126 私人邮箱预设和自定义 IMAP 主机；私人邮箱使用授权码或应用专用密码，凭证加密存储且接口不回显
   - **Gmail 方式一（OAuth，支持同步与发信）**：在 `.env` 设置 `HARNESS_GMAIL_CLIENT_ID`、`HARNESS_GMAIL_CLIENT_SECRET`，在 Google Cloud Console 启用 Gmail API 并登记重定向 URI（默认 `http://localhost:3000/accounts/gmail/callback`，需与 `HARNESS_GMAIL_REDIRECT_URI` 一致），重启 backend 后在“邮箱账号 → Gmail（OAuth）”点击连接；默认申请 `HARNESS_GMAIL_SCOPES`（`gmail.readonly` + `gmail.send`），可同步/搜索/AI 分析并通过 Gmail API 发信；访问令牌过期时自动使用 refresh token 刷新并加密回写，refresh token 失效或权限不足时账号状态变为“需要重新授权”，账号页提供重新授权/补充发信权限入口
   - **Gmail 方式二（应用专用密码，可发信）**：在 Google 账号开启两步验证并生成应用专用密码，在“邮箱账号 → IMAP / SMTP 邮箱”选择“Gmail（应用专用密码）”预设（`imap.gmail.com:993` / `smtp.gmail.com:465`），无需 Google Cloud 项目即可使用
-- 同步：首次 90 天 + 游标增量同步、文件夹映射、`(account_id, provider_message_id)` 去重、线程重建、附件元数据、同步失败状态与审计
+- 同步：首次 90 天 + 游标增量同步、后台定时自动同步（默认 60 秒）、文件夹映射、`(account_id, provider_message_id)` 去重、线程重建、附件元数据、同步失败状态与审计
 - 统一收件箱：跨账号线程列表、按账号/未读/重要/附件/标签筛选、线程详情与附件列表
 - 搜索与问答：BM25 检索（支持中文 bigram）、`primary / selected / all` 账号范围、跨用户隔离、回答带邮件引用
 - 只读 AI：邮件分诊（urgent/normal/ignore + 理由 + 置信度）、线程摘要、每日摘要、搜索问答
