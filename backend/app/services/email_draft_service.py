@@ -195,15 +195,15 @@ def get_draft_owned(db: Session, user: User, draft_id: str) -> EmailDraft:
     return draft
 
 
-def list_drafts(db: Session, user: User, *, limit: int = 50) -> list[EmailDraft]:
-    return list(
-        db.scalars(
-            select(EmailDraft)
-            .where(EmailDraft.user_id == user.id)
-            .order_by(EmailDraft.updated_at.desc())
-            .limit(limit)
-        ).all()
-    )
+def list_drafts(
+    db: Session, user: User, *, limit: int = 50, include_sent: bool = False
+) -> list[EmailDraft]:
+    stmt = select(EmailDraft).where(EmailDraft.user_id == user.id)
+    if not include_sent:
+        # Sent drafts are kept only as outbox references and disappear from
+        # the drafts list automatically after a successful send.
+        stmt = stmt.where(EmailDraft.status != "sent")
+    return list(db.scalars(stmt.order_by(EmailDraft.updated_at.desc()).limit(limit)).all())
 
 
 def _build_ai_draft(

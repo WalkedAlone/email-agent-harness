@@ -11,6 +11,7 @@ import {
   PageHeader,
   cn,
   formatDateTime,
+  useConfirm,
   useToast,
 } from "@harness/ui";
 import { useEffect, useState } from "react";
@@ -44,6 +45,7 @@ function statusMeta(status: string): {
 export default function TasksPage() {
   const { t } = useI18n();
   const toast = useToast();
+  const confirm = useConfirm();
   const [status, setStatus] = useState("");
   const [tasks, setTasks] = useState<ExtractedTask[]>([]);
   const [events, setEvents] = useState<ExtractedEvent[]>([]);
@@ -108,6 +110,50 @@ export default function TasksPage() {
       await load();
     } catch (caught) {
       toast.error("更新失败", caught instanceof Error ? caught.message : t("loadFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteTask(task: ExtractedTask) {
+    const token = getAccessToken();
+    if (!token) return;
+    const ok = await confirm({
+      title: `删除待办“${task.title}”？`,
+      description: "删除后该待办将从列表中永久移除，不可恢复；已导出的 iCal 文件不受影响。",
+      confirmLabel: "删除",
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await createApiClient().deleteExtractedTask(token, task.id);
+      toast.success("待办已删除");
+      await load();
+    } catch (caught) {
+      toast.error("删除失败", caught instanceof Error ? caught.message : t("loadFailed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteEvent(event: ExtractedEvent) {
+    const token = getAccessToken();
+    if (!token) return;
+    const ok = await confirm({
+      title: `删除日程“${event.title}”？`,
+      description: "删除后该日程将从列表中永久移除，不可恢复；已导出的 iCal 文件不受影响。",
+      confirmLabel: "删除",
+      danger: true,
+    });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await createApiClient().deleteExtractedEvent(token, event.id);
+      toast.success("日程已删除");
+      await load();
+    } catch (caught) {
+      toast.error("删除失败", caught instanceof Error ? caught.message : t("loadFailed"));
     } finally {
       setBusy(false);
     }
@@ -257,6 +303,15 @@ export default function TasksPage() {
                       >
                         忽略
                       </Button>
+                      <Button
+                        size="sm"
+                        variant="danger-soft"
+                        icon="trash"
+                        disabled={busy}
+                        onClick={() => void deleteTask(task)}
+                      >
+                        删除
+                      </Button>
                     </div>
                   </div>
                 );
@@ -361,6 +416,15 @@ export default function TasksPage() {
                         onClick={() => void updateEvent(event, "dismissed")}
                       >
                         忽略
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger-soft"
+                        icon="trash"
+                        disabled={busy}
+                        onClick={() => void deleteEvent(event)}
+                      >
+                        删除
                       </Button>
                     </div>
                   </div>

@@ -36,12 +36,15 @@ def create_draft(
 @router.get("/drafts", response_model=list[DraftResponse])
 def list_drafts(
     limit: int = Query(default=50, ge=1, le=200),
+    include_sent: bool = Query(default=False),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[DraftResponse]:
     return [
         DraftResponse(**email_draft_service.serialize_draft(item))
-        for item in email_draft_service.list_drafts(db, user, limit=limit)
+        for item in email_draft_service.list_drafts(
+            db, user, limit=limit, include_sent=include_sent
+        )
     ]
 
 

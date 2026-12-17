@@ -54,6 +54,17 @@ IMAP_PROFILES: dict[str, dict[str, Any]] = {
         "auth_mode": "password",
         "encodings": ["utf-8", "gb18030", "gbk"],
     },
+    "gmail": {
+        "display_name": "Gmail（应用专用密码）",
+        "imap_host": "imap.gmail.com",
+        "imap_port": 993,
+        "imap_ssl": True,
+        "smtp_host": "smtp.gmail.com",
+        "smtp_port": 465,
+        "smtp_ssl": True,
+        "auth_mode": "password",
+        "encodings": ["utf-8", "gb18030", "gbk"],
+    },
     "qq_personal": {
         "display_name": "QQ 邮箱（个人）",
         "imap_host": "imap.qq.com",

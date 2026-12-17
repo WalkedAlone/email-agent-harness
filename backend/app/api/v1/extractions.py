@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.db.session import get_db
 from app.models.user import User
+from app.schemas.common import MessageResponse
 from app.schemas.p2 import (
     ExtractedEventResponse,
     ExtractedTaskResponse,
@@ -66,6 +67,26 @@ def update_event(
 ) -> ExtractedEventResponse:
     event = extraction_service.update_event(db, user, event_id, payload)
     return ExtractedEventResponse(**extraction_service.serialize_event(event))
+
+
+@router.delete("/extractions/tasks/{task_id}", response_model=MessageResponse)
+def delete_task(
+    task_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    extraction_service.delete_task(db, user, task_id)
+    return MessageResponse(message="Extracted task deleted.")
+
+
+@router.delete("/extractions/events/{event_id}", response_model=MessageResponse)
+def delete_event(
+    event_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    extraction_service.delete_event(db, user, event_id)
+    return MessageResponse(message="Extracted event deleted.")
 
 
 @router.get("/extractions/export.ics")

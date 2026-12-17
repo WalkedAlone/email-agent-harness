@@ -12,11 +12,13 @@ import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.core.time_extract import extract_datetime
 
 
 @dataclass
@@ -115,13 +117,26 @@ class MockProvider:
             subject_match = re.search(r"(?im)^Subject:\s*(.*)$", joined)
             subject = subject_match.group(1).strip() if subject_match else "Follow up"
             chinese = bool(re.search(r"[\u4e00-\u9fff]", joined))
+            body_part = joined.split("Body:\n", 1)[1] if "Body:\n" in joined else joined
+            reference: datetime | None = None
+            date_match = re.search(r"(?im)^Date:\s*(\S+)", joined)
+            if date_match:
+                try:
+                    reference = datetime.fromisoformat(date_match.group(1).replace("Z", "+00:00"))
+                except ValueError:
+                    reference = None
+            offset = get_settings().local_timezone_offset_minutes
+            due_at = extract_datetime(body_part, reference, default_hour=18, offset_minutes=offset)
+            start_at = extract_datetime(body_part, reference, default_hour=9, offset_minutes=offset)
             task_title = f"处理：{subject}" if chinese else f"Follow up: {subject}"
             tasks = [
                 {
                     "title": task_title,
-                    "description": "从邮件中提取的待办事项（Mock）。",
+                    "description": "从邮件中提取的待办事项（Mock）。"
+                    if chinese
+                    else "Action item extracted from the email (Mock).",
                     "assignee": None,
-                    "due_at": None,
+                    "due_at": due_at.isoformat() if due_at else None,
                     "confidence": 0.62,
                 }
             ]
@@ -131,9 +146,11 @@ class MockProvider:
                 events.append(
                     {
                         "title": event_title,
-                        "description": "邮件中提及的会议/面谈安排（Mock）。",
-                        "start_at": None,
-                        "end_at": None,
+                        "description": "邮件中提及的会议/面谈安排（Mock）。"
+                        if chinese
+                        else "Meeting or call mentioned in the email (Mock).",
+                        "start_at": start_at.isoformat() if start_at else None,
+                        "end_at": (start_at + timedelta(hours=1)).isoformat() if start_at else None,
                         "location": None,
                         "attendees": [],
                         "meeting_url": None,

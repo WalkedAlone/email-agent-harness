@@ -145,6 +145,11 @@ def test_imap_profile_resolution_and_overrides():
     assert resolve_imap_config("qq_personal")["imap_host"] == "imap.qq.com"
     assert resolve_imap_config("netease_163_personal")["imap_host"] == "imap.163.com"
     assert resolve_imap_config("netease_126_personal")["imap_host"] == "imap.126.com"
+    gmail = resolve_imap_config("gmail")
+    assert gmail["imap_host"] == "imap.gmail.com"
+    assert gmail["imap_port"] == 993
+    assert gmail["smtp_host"] == "smtp.gmail.com"
+    assert gmail["smtp_port"] == 465
     custom = resolve_imap_config(None, {"imap_host": "imap.custom.example.com", "imap_port": 993})
     assert custom["imap_host"] == "imap.custom.example.com"
     assert custom["imap_port"] == 993

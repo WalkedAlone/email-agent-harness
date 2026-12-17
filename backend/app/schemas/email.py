@@ -288,3 +288,4 @@ class EmailProviderInfo(BaseModel):
     display_name: str
     auth_type: str
     profiles: list[dict[str, Any]] = []
+    configured: bool = True

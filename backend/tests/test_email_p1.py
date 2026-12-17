@@ -297,5 +297,7 @@ def test_email_profiles_endpoint(client, db_session):
     providers = {item["provider"]: item for item in response.json()}
     assert {"mock", "gmail", "imap"} <= set(providers)
     profile_names = {item["name"] for item in providers["imap"]["profiles"]}
-    assert {"qq_personal", "netease_163_personal", "netease_126_personal"} <= profile_names
-    assert len(providers["imap"]["profiles"]) >= 4
+    assert {"qq_personal", "netease_163_personal", "netease_126_personal", "gmail"} <= profile_names
+    assert len(providers["imap"]["profiles"]) >= 5
+    assert providers["mock"]["configured"] is True
+    assert isinstance(providers["gmail"]["configured"], bool)

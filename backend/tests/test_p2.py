@@ -133,10 +133,62 @@ def test_p2_draft_generation_confirmed_send_and_outbox(client, db_session):
     assert outbox.status_code == 200
     assert any(item["id"] == outbox_id for item in outbox.json())
 
+    # Sent drafts disappear from the default drafts list automatically, while
+    # remaining available for audit through include_sent=true.
+    visible = client.get("/api/v1/email/drafts", headers=headers)
+    assert visible.status_code == 200
+    assert all(item["id"] != draft_id for item in visible.json())
+    sent_only = client.get(
+        "/api/v1/email/drafts", headers=headers, params={"include_sent": True}
+    )
+    assert sent_only.status_code == 200
+    assert any(
+        item["id"] == draft_id and item["status"] == "sent" for item in sent_only.json()
+    )
+    # Sent drafts are immutable history and cannot be deleted.
+    assert client.delete(f"/api/v1/email/drafts/{draft_id}", headers=headers).status_code == 400
+
     # Outbox processing endpoint is idempotent for already sent items.
     processed = client.post("/api/v1/email/outbox/process", headers=headers)
     assert processed.status_code == 200
     assert processed.json()["processed"] >= 0
+
+
+def test_p2_draft_manual_delete_owned_only(client, db_session):
+    headers = _employee_headers(
+        client, db_session, email="p2draftdel@example.com", username="p2draftdel"
+    )
+    account = _bind_and_sync(client, headers)
+    created = client.post(
+        "/api/v1/email/drafts",
+        headers=headers,
+        json={
+            "account_id": account["id"],
+            "mode": "new",
+            "to": ["client@example.com"],
+            "subject": "Draft to delete",
+            "body_text": "Temporary draft.",
+            "generate_with_ai": False,
+        },
+    )
+    assert created.status_code == 201, created.text
+    draft_id = created.json()["id"]
+    listed = client.get("/api/v1/email/drafts", headers=headers)
+    assert any(item["id"] == draft_id for item in listed.json())
+
+    other_headers = _employee_headers(
+        client, db_session, email="p2other@example.com", username="p2other"
+    )
+    assert (
+        client.delete(f"/api/v1/email/drafts/{draft_id}", headers=other_headers).status_code
+        == 404
+    )
+
+    deleted = client.delete(f"/api/v1/email/drafts/{draft_id}", headers=headers)
+    assert deleted.status_code == 200, deleted.text
+    assert client.get(f"/api/v1/email/drafts/{draft_id}", headers=headers).status_code == 404
+    remaining = client.get("/api/v1/email/drafts", headers=headers)
+    assert all(item["id"] != draft_id for item in remaining.json())
 
 
 def test_p2_automation_rule_preview_approval_and_execution(client, db_session):
@@ -336,8 +388,14 @@ def test_p2_task_event_extraction_confirm_and_ical(client, db_session):
     assert extraction.status_code == 200, extraction.text
     data = extraction.json()
     assert data["tasks"] or data["events"]
+    assert data["tasks"], data
     assert data["events"], data
+    task = data["tasks"][0]
     event = data["events"][0]
+    # Relative times in the email body are resolved automatically.
+    assert task["due_at"] is not None
+    assert event["start_at"] is not None
+    assert event["end_at"] is not None
     updated = client.patch(
         f"/api/v1/extractions/events/{event['id']}",
         headers=headers,
@@ -355,6 +413,27 @@ def test_p2_task_event_extraction_confirm_and_ical(client, db_session):
     assert "BEGIN:VCALENDAR" in ics.text
     assert "BEGIN:VEVENT" in ics.text
     assert "Quarterly review" in ics.text
+
+    # Users can delete their own extracted tasks and events; ownership is enforced.
+    other_headers = _employee_headers(
+        client, db_session, email="finance-other@example.com", username="financeother"
+    )
+    assert (
+        client.delete(f"/api/v1/extractions/tasks/{task['id']}", headers=other_headers).status_code
+        == 404
+    )
+    assert (
+        client.delete(f"/api/v1/extractions/events/{event['id']}", headers=other_headers).status_code
+        == 404
+    )
+    assert client.delete(f"/api/v1/extractions/tasks/{task['id']}", headers=headers).status_code == 200
+    assert client.delete(f"/api/v1/extractions/events/{event['id']}", headers=headers).status_code == 200
+    remaining = client.get("/api/v1/extractions", headers=headers)
+    assert remaining.status_code == 200
+    assert all(item["id"] != task["id"] for item in remaining.json()["tasks"])
+    assert all(item["id"] != event["id"] for item in remaining.json()["events"])
+    assert client.delete(f"/api/v1/extractions/tasks/{task['id']}", headers=headers).status_code == 404
+    assert client.delete(f"/api/v1/extractions/events/{event['id']}", headers=headers).status_code == 404
 
 
 def test_p2_byok_policy_pii_and_usage_report(client, db_session, monkeypatch):

@@ -232,14 +232,16 @@ export default function DraftsPage() {
       });
       setWarnings(result.warnings);
       if (result.outbox.status === "sent") {
-        toast.success("邮件已发送");
+        toast.success("邮件已发送", "草稿已自动从草稿列表移除，发送记录保留在 Outbox。");
+        resetForm();
+        await load();
       } else {
         toast.info(
           `发送队列状态：${outboxStatusLabel(result.outbox.status)}`,
           result.outbox.last_error ?? undefined,
         );
+        await load(selectedId);
       }
-      await load(selectedId);
     } catch (caught) {
       toast.error("发送失败", caught instanceof Error ? caught.message : t("loadFailed"));
     } finally {
@@ -254,14 +256,16 @@ export default function DraftsPage() {
     try {
       const item = await createApiClient().retryOutbox(token, outboxId);
       if (item.status === "sent") {
-        toast.success("邮件已发送");
+        toast.success("邮件已发送", "草稿已自动从草稿列表移除。");
+        resetForm();
+        await load();
       } else {
         toast.info(
           `重试结果：${outboxStatusLabel(item.status)}`,
           item.last_error ?? undefined,
         );
+        await load(selectedId);
       }
-      await load(selectedId);
     } catch (caught) {
       toast.error("重试失败", caught instanceof Error ? caught.message : t("loadFailed"));
     } finally {
@@ -336,7 +340,7 @@ export default function DraftsPage() {
             <EmptyState
               icon="pen"
               title="暂无草稿"
-              description="点击右上角“新建草稿”，或在邮件线程页用 AI 生成回复草稿。"
+              description="点击右上角“新建草稿”，或在邮件线程页用 AI 生成回复草稿；发送成功的草稿会自动从列表移除。"
             />
           ) : (
             <div className="draft-list">
@@ -530,9 +534,20 @@ export default function DraftsPage() {
                   确认并发送
                 </Button>
               ) : null}
+              {selectedId ? (
+                <Button
+                  variant="danger-soft"
+                  icon="trash"
+                  disabled={busy}
+                  onClick={() => void removeDraft(selectedId)}
+                >
+                  删除草稿
+                </Button>
+              ) : null}
             </div>
             <p className="text-xs text-faint">
               发送必须由用户点击“确认并发送”，提交后进入 Outbox 队列；外部域名收件人会在发送前给出提醒。
+              发送成功后草稿会自动从草稿列表移除，发送记录保留在 Outbox。
             </p>
           </div>
         </Card>

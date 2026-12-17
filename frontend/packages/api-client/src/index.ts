@@ -375,6 +375,7 @@ export interface ProviderInfo {
   display_name: string;
   auth_type: string;
   profiles: Array<Record<string, unknown>>;
+  configured?: boolean;
 }
 
 export interface AdminUser {
@@ -726,6 +727,17 @@ export class ApiClient {
     return this.get("/api/v1/email/providers", token);
   }
 
+  gmailOAuthStart(token: string): Promise<{ auth_url: string; state: string }> {
+    return this.post("/api/v1/email/accounts/oauth/gmail/start", undefined, token);
+  }
+
+  gmailOAuthCallback(
+    token: string,
+    body: { code: string; state: string },
+  ): Promise<EmailAccount> {
+    return this.post("/api/v1/email/accounts/oauth/gmail/callback", body, token);
+  }
+
   folders(token: string, accountIds?: string[]): Promise<EmailFolder[]> {
     return this.get(`/api/v1/email/folders${queryString({ account_ids: accountIds })}`, token);
   }
@@ -800,8 +812,11 @@ export class ApiClient {
     return this.get("/api/v1/usage/report", token);
   }
 
-  drafts(token: string): Promise<EmailDraft[]> {
-    return this.get("/api/v1/email/drafts", token);
+  drafts(
+    token: string,
+    params?: { limit?: number; include_sent?: boolean },
+  ): Promise<EmailDraft[]> {
+    return this.get(`/api/v1/email/drafts${queryString(params)}`, token);
   }
 
   createDraft(token: string, body: Record<string, unknown>): Promise<EmailDraft> {
@@ -870,6 +885,14 @@ export class ApiClient {
 
   updateExtractedEvent(token: string, eventId: string, body: Record<string, unknown>): Promise<ExtractedEvent> {
     return this.patch(`/api/v1/extractions/events/${eventId}`, body, token);
+  }
+
+  deleteExtractedTask(token: string, taskId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/extractions/tasks/${taskId}`, token);
+  }
+
+  deleteExtractedEvent(token: string, eventId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/extractions/events/${eventId}`, token);
   }
 
   async extractionIcal(token: string, status = "confirmed"): Promise<string> {

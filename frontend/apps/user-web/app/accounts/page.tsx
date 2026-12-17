@@ -56,7 +56,7 @@ export default function AccountsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [tab, setTab] = useState<"imap" | "demo">("imap");
+  const [tab, setTab] = useState<"imap" | "gmail" | "demo">("imap");
 
   const [demoEmail, setDemoEmail] = useState("demo3@company.com");
   const [demoName, setDemoName] = useState("演示邮箱");
@@ -97,6 +97,10 @@ export default function AccountsPage() {
   }
 
   useEffect(() => {
+    const tabParam = new URLSearchParams(window.location.search).get("tab");
+    if (tabParam === "gmail" || tabParam === "imap" || tabParam === "demo") {
+      setTab(tabParam);
+    }
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -217,15 +221,33 @@ export default function AccountsPage() {
     }
   }
 
+  async function startGmailOAuth() {
+    const token = getAccessToken();
+    if (!token) return;
+    setBusyId("gmail");
+    setError("");
+    try {
+      const result = await createApiClient().gmailOAuthStart(token);
+      window.location.href = result.auth_url;
+    } catch (caught) {
+      const detail = caught instanceof Error ? caught.message : t("loadFailed");
+      setError(detail);
+      toast.error("无法启动 Gmail 授权", detail);
+      setBusyId(null);
+    }
+  }
+
   const imapProvider = providers.find((item) => item.provider === "imap");
   const profiles = imapProvider?.profiles ?? [];
+  const gmailProvider = providers.find((item) => item.provider === "gmail");
+  const gmailConfigured = gmailProvider?.configured !== false;
 
   return (
     <main className="page">
       <PageHeader
         icon="mail"
         title={t("accounts")}
-        description="绑定企业邮箱与私人邮箱（QQ、163、126 等），凭证加密存储，不会在接口中明文返回。"
+        description="绑定企业邮箱与私人邮箱（QQ、163、126、Gmail 等），支持 IMAP/SMTP 与 Gmail OAuth，凭证加密存储，不会在接口中明文返回。"
         actions={
           <Button
             variant="secondary"
@@ -266,7 +288,7 @@ export default function AccountsPage() {
           <EmptyState
             icon="mail"
             title="还没有绑定邮箱"
-            description="在下方添加一个演示邮箱或 IMAP 邮箱开始体验统一收件箱与 AI 能力。"
+            description="在下方添加演示邮箱、IMAP 邮箱或连接 Gmail 开始体验统一收件箱与 AI 能力。"
           />
         </Card>
       ) : (
@@ -380,6 +402,14 @@ export default function AccountsPage() {
             </button>
             <button
               type="button"
+              className={cn("tab", tab === "gmail" && "active")}
+              onClick={() => setTab("gmail")}
+            >
+              <Icon name="globe" size={15} />
+              Gmail（OAuth 只读）
+            </button>
+            <button
+              type="button"
               className={cn("tab", tab === "demo" && "active")}
               onClick={() => setTab("demo")}
             >
@@ -391,9 +421,9 @@ export default function AccountsPage() {
         <div className="card-body">
           {tab === "imap" ? (
             <>
-              <Callout tone="info" title="使用授权码而不是登录密码">
-                支持企业邮箱及 QQ、163、126 等私人邮箱。私人邮箱请在邮箱设置中生成 IMAP
-                授权码后填入下方“授权码 / 应用密码”。
+              <Callout tone="info" title="使用授权码 / 应用专用密码">
+                支持企业邮箱及 QQ、163、126、Gmail 等私人邮箱。私人邮箱请在邮箱设置中生成 IMAP
+                授权码或应用专用密码后填入下方；Gmail 可在“邮箱服务商”中选择“Gmail（应用专用密码）”。
               </Callout>
               <form className="stack mt-4" onSubmit={bindImap} style={{ maxWidth: 680 }}>
                 <div className="form-grid">
@@ -500,6 +530,70 @@ export default function AccountsPage() {
                   </Button>
                 </div>
               </form>
+            </>
+          ) : tab === "gmail" ? (
+            <>
+              <Callout tone="info" title="Google OAuth 授权（当前只读）">
+                授权后系统通过 Gmail API 同步邮件、参与搜索与 AI 分析。当前阶段 Gmail OAuth
+                仅支持读取，不支持通过 Gmail 发信；如需通过 Gmail 发信，可使用“IMAP / SMTP
+                邮箱”中的 Gmail 应用专用密码预设。
+              </Callout>
+              {gmailConfigured ? (
+                <div className="stack mt-4" style={{ maxWidth: 680 }}>
+                  <p className="text-sm text-muted" style={{ lineHeight: 1.65 }}>
+                    点击下方按钮将跳转到 Google 账号授权页面，授权完成后会自动返回本系统并绑定邮箱。
+                  </p>
+                  <div className="form-actions">
+                    <Button
+                      icon="globe"
+                      loading={busyId === "gmail"}
+                      onClick={() => void startGmailOAuth()}
+                    >
+                      连接 Gmail 账号
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      icon="arrow-right"
+                      onClick={() => {
+                        setTab("imap");
+                        setImapProfile("gmail");
+                      }}
+                    >
+                      改用应用专用密码连接
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="stack mt-4">
+                  <Callout tone="warning" title="管理员尚未配置 Gmail OAuth">
+                    需要管理员在后端环境变量中配置 Google OAuth 客户端后才能使用：
+                    <ul>
+                      <li>
+                        <span className="mono">HARNESS_GMAIL_CLIENT_ID</span> /{" "}
+                        <span className="mono">HARNESS_GMAIL_CLIENT_SECRET</span>
+                      </li>
+                      <li>
+                        在 Google Cloud Console 启用 Gmail API，并将重定向 URI 配置为{" "}
+                        <span className="mono">http://localhost:3000/accounts/gmail/callback</span>
+                        （或与 <span className="mono">HARNESS_GMAIL_REDIRECT_URI</span> 一致）
+                      </li>
+                      <li>修改环境变量后重启 backend 容器</li>
+                    </ul>
+                  </Callout>
+                  <div className="form-actions">
+                    <Button
+                      variant="secondary"
+                      icon="arrow-right"
+                      onClick={() => {
+                        setTab("imap");
+                        setImapProfile("gmail");
+                      }}
+                    >
+                      使用 Gmail 应用专用密码连接（IMAP / SMTP）
+                    </Button>
+                  </div>
+                </div>
+              )}
             </>
           ) : (
             <>

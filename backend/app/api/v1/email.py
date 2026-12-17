@@ -14,6 +14,7 @@ from app.connectors.email.gmail import (
     exchange_gmail_code,
     fetch_gmail_profile,
 )
+from app.core.config import get_settings
 from app.core.exceptions import AppError, AuthenticationError
 from app.core.security import create_jwt, decode_jwt
 from app.db.session import get_db
@@ -54,6 +55,7 @@ router = APIRouter(prefix="/email", tags=["email"])
 
 @router.get("/providers", response_model=list[EmailProviderInfo])
 def list_providers() -> list[EmailProviderInfo]:
+    settings = get_settings()
     profiles = []
     for name, config in email_profiles.IMAP_PROFILES.items():
         profiles.append(
@@ -69,12 +71,16 @@ def list_providers() -> list[EmailProviderInfo]:
         )
     result: list[EmailProviderInfo] = []
     for provider, meta in email_profiles.PROVIDER_META.items():
+        configured = True
+        if provider == "gmail":
+            configured = bool(settings.gmail_client_id and settings.gmail_client_secret)
         result.append(
             EmailProviderInfo(
                 provider=provider,
                 display_name=str(meta.get("display_name", provider)),
                 auth_type=str(meta.get("auth_type", "password")),
                 profiles=profiles if provider == "imap" else [],
+                configured=configured,
             )
         )
     return result

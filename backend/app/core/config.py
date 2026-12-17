@@ -101,10 +101,13 @@ class Settings(BaseSettings):
     admin_refresh_idle_minutes: int = 30
     require_mfa_for_employees: bool = False
 
+    # Heuristic natural-language date/time extraction from email text.
+    local_timezone_offset_minutes: int = 480
+
     # Gmail OAuth (test/prod projects configured by enterprise later)
     gmail_client_id: str | None = None
     gmail_client_secret: str | None = None
-    gmail_redirect_uri: str = "http://localhost:8000/api/v1/email/accounts/oauth/gmail/callback"
+    gmail_redirect_uri: str = "http://localhost:3000/accounts/gmail/callback"
     gmail_scopes: str = "https://www.googleapis.com/auth/gmail.readonly"
 
     @property
