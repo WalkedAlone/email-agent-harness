@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "@harness/ui/styles.css";
 import "./globals.css";
+import { AdminShell } from "./admin-shell";
 import { Providers } from "./providers";
 
 export const metadata: Metadata = {
@@ -17,7 +18,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>
       <body>
-        <Providers>{children}</Providers>
+        <Providers>
+          <AdminShell>{children}</AdminShell>
+        </Providers>
       </body>
     </html>
   );

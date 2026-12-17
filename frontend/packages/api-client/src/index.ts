@@ -377,6 +377,167 @@ export interface ProviderInfo {
   profiles: Array<Record<string, unknown>>;
 }
 
+export interface AdminUser {
+  id: string;
+  email: string;
+  username: string;
+  full_name: string;
+  role: string;
+  is_active: boolean;
+  locale: string;
+  mfa_enabled: boolean;
+  must_change_password: boolean;
+  bootstrap_credential: boolean;
+  locked_until: string | null;
+  last_login_at: string | null;
+  created_at: string;
+}
+
+export interface AdminInvite {
+  id: string;
+  email: string;
+  role: string;
+  expires_at: string;
+  accepted_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+}
+
+export interface AdminInviteCreated extends AdminInvite {
+  token: string;
+  invite_url: string;
+}
+
+export interface AdminAuditLog {
+  id: string;
+  actor_user_id: string | null;
+  actor_email: string | null;
+  action: string;
+  resource_type: string;
+  resource_id: string;
+  details: Record<string, unknown> | null;
+  ip_address: string | null;
+  request_id: string | null;
+  created_at: string;
+}
+
+export interface AdminSystemStatus {
+  app_name: string;
+  app_env: string;
+  version: string;
+  bootstrap_completed: boolean;
+  database_ok: boolean;
+  user_count: number;
+}
+
+export interface ModelPolicy {
+  allow_external_models: boolean;
+  byok_enabled: boolean;
+  pii_masking_enabled: boolean;
+  allow_attachment_full_text: boolean;
+  allowed_byok_providers: string[];
+  company_model: string;
+  company_provider_mode?: string;
+  [key: string]: unknown;
+}
+
+export interface AdminUsageUserRow {
+  user_id: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  ocr_pages: number;
+  calls: number;
+}
+
+export interface AdminUsageReport {
+  month: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  ocr_pages: number;
+  calls: number;
+  input_token_limit: number;
+  output_token_limit: number;
+  input_quota_level: string;
+  output_quota_level: string;
+  by_user: AdminUsageUserRow[];
+}
+
+export interface RetentionPolicy {
+  trash_days: number;
+  attachment_temp_days: number;
+  email_cache_days: number;
+  email_metadata_days: number;
+  audit_log_days: number;
+  backup_days: number;
+}
+
+export interface RetentionRunResult {
+  dry_run: boolean;
+  ran_at: string;
+  policy: RetentionPolicy;
+  trash_deleted: number;
+  trash_blocked: number;
+  metadata_deleted: number;
+  metadata_blocked: number;
+  attachment_content_expired: number;
+  message_cache_cleared: number;
+  audit_logs_deleted: number;
+}
+
+export interface SecurityPolicy {
+  require_mfa_for_employees: boolean;
+  session_idle_minutes: number;
+  admin_session_idle_minutes: number;
+  max_session_hours: number;
+  password_min_length: number;
+}
+
+export interface LegalHold {
+  id: string;
+  target_type: string;
+  target_id: string;
+  scope: Record<string, unknown>;
+  reason: string;
+  basis: string;
+  status: string;
+  requested_by_user_id: string | null;
+  approved_by_user_id: string | null;
+  approved_at: string | null;
+  release_requested_by_user_id: string | null;
+  release_approved_by_user_id: string | null;
+  release_approved_at: string | null;
+  release_reason: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DeletionJob {
+  id: string;
+  requested_by_user_id: string | null;
+  target_type: string;
+  target_id: string;
+  mode: string;
+  status: string;
+  reason: string;
+  details: Record<string, unknown>;
+  attempts: number;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  updated_at: string;
+}
+
+export interface DataTombstone {
+  id: string;
+  target_type: string;
+  target_id: string;
+  reason: string;
+  deleted_at: string;
+}
+
 function queryString(params?: Record<string, unknown>): string {
   if (!params) return "";
   const search = new URLSearchParams();
@@ -766,6 +927,150 @@ export class ApiClient {
 
   exportMyData(token: string): Promise<Record<string, unknown>> {
     return this.get("/api/v1/me/export", token);
+  }
+
+  /* ---------------------------------------------------------------- admin */
+
+  adminUsers(token: string): Promise<AdminUser[]> {
+    return this.get("/api/v1/admin/users", token);
+  }
+
+  adminUpdateUser(token: string, userId: string, body: Record<string, unknown>): Promise<AdminUser> {
+    return this.patch(`/api/v1/admin/users/${userId}`, body, token);
+  }
+
+  adminInvites(token: string): Promise<AdminInvite[]> {
+    return this.get("/api/v1/admin/invites", token);
+  }
+
+  adminCreateInvite(
+    token: string,
+    body: { email: string; role: string },
+  ): Promise<AdminInviteCreated> {
+    return this.post("/api/v1/admin/invites", body, token);
+  }
+
+  adminRevokeInvite(token: string, inviteId: string): Promise<AdminInvite> {
+    return this.delete(`/api/v1/admin/invites/${inviteId}`, token);
+  }
+
+  adminAuditLogs(token: string, params?: { limit?: number }): Promise<AdminAuditLog[]> {
+    return this.get(`/api/v1/admin/audit-logs${queryString(params)}`, token);
+  }
+
+  adminSystemStatus(token: string): Promise<AdminSystemStatus> {
+    return this.get("/api/v1/admin/system/status", token);
+  }
+
+  adminModelPolicy(token: string): Promise<ModelPolicy> {
+    return this.get("/api/v1/admin/model-policy", token);
+  }
+
+  adminUpdateModelPolicy(token: string, body: Record<string, unknown>): Promise<ModelPolicy> {
+    return this.patch("/api/v1/admin/model-policy", body, token);
+  }
+
+  adminRules(token: string, status?: string): Promise<AutomationRule[]> {
+    return this.get(
+      `/api/v1/admin/rules${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+      token,
+    );
+  }
+
+  adminDecideRule(token: string, ruleId: string, approve: boolean): Promise<AutomationRule> {
+    return this.post(`/api/v1/admin/rules/${ruleId}/decision`, { approve }, token);
+  }
+
+  adminUsageReport(token: string): Promise<AdminUsageReport> {
+    return this.get("/api/v1/admin/usage-report", token);
+  }
+
+  adminRetentionPolicy(token: string): Promise<RetentionPolicy> {
+    return this.get("/api/v1/admin/retention-policy", token);
+  }
+
+  adminUpdateRetentionPolicy(
+    token: string,
+    body: Record<string, unknown>,
+  ): Promise<RetentionPolicy> {
+    return this.patch("/api/v1/admin/retention-policy", body, token);
+  }
+
+  adminRunRetention(token: string, dryRun: boolean): Promise<RetentionRunResult> {
+    return this.post("/api/v1/admin/retention/run", { dry_run: dryRun }, token);
+  }
+
+  adminDeletionJobs(token: string, limit = 100): Promise<DeletionJob[]> {
+    return this.get(`/api/v1/admin/deletion-jobs${queryString({ limit })}`, token);
+  }
+
+  adminLegalHolds(token: string, status?: string): Promise<LegalHold[]> {
+    return this.get(
+      `/api/v1/admin/legal-holds${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+      token,
+    );
+  }
+
+  adminCreateLegalHold(token: string, body: Record<string, unknown>): Promise<LegalHold> {
+    return this.post("/api/v1/admin/legal-holds", body, token);
+  }
+
+  adminDecideLegalHold(
+    token: string,
+    holdId: string,
+    body: { approve: boolean; note?: string },
+  ): Promise<LegalHold> {
+    return this.post(`/api/v1/admin/legal-holds/${holdId}/decision`, body, token);
+  }
+
+  adminRequestHoldRelease(token: string, holdId: string, reason: string): Promise<LegalHold> {
+    return this.post(`/api/v1/admin/legal-holds/${holdId}/release-request`, { reason }, token);
+  }
+
+  adminDecideHoldRelease(
+    token: string,
+    holdId: string,
+    approve: boolean,
+  ): Promise<LegalHold> {
+    return this.post(`/api/v1/admin/legal-holds/${holdId}/release-decision`, { approve }, token);
+  }
+
+  adminSecurityPolicy(token: string): Promise<SecurityPolicy> {
+    return this.get("/api/v1/admin/security-policy", token);
+  }
+
+  adminUpdateSecurityPolicy(
+    token: string,
+    body: Record<string, unknown>,
+  ): Promise<SecurityPolicy> {
+    return this.patch("/api/v1/admin/security-policy", body, token);
+  }
+
+  adminTombstones(token: string, limit = 200): Promise<DataTombstone[]> {
+    return this.get(`/api/v1/admin/tombstones${queryString({ limit })}`, token);
+  }
+
+  async adminAuditExport(
+    token: string,
+    params: {
+      fmt?: "jsonl" | "csv";
+      action?: string;
+      date_from?: string;
+      date_to?: string;
+      limit?: number;
+    },
+  ): Promise<{ blob: Blob; filename: string }> {
+    const response = await fetch(
+      `${this.baseUrl}/api/v1/admin/audit-logs/export${queryString(params)}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+    const disposition = response.headers.get("Content-Disposition") ?? "";
+    const match = /filename="?([^";]+)"?/.exec(disposition);
+    return {
+      blob: await response.blob(),
+      filename: match?.[1] ?? `audit-logs.${params.fmt ?? "jsonl"}`,
+    };
   }
 }
 

@@ -1,53 +1,36 @@
 "use client";
 
 import {
+  createApiClient,
+  type AdminAuditLog,
+  type AdminInvite,
+  type AdminSystemStatus,
+  type AdminUsageReport,
+  type AdminUser,
+  type AutomationRule,
+  type LegalHold,
+} from "@harness/api-client";
+import {
   Badge,
   Button,
   Callout,
   Card,
+  EmptyState,
   Icon,
   PageHeader,
-  ThemeToggle,
+  Skeleton,
+  formatCompact,
+  formatDateTime,
+  formatNumber,
+  formatTime,
   useToast,
   type IconName,
 } from "@harness/ui";
-import { useState } from "react";
+import Link from "next/link";
+import { useEffect, useState } from "react";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000";
-const USER_WEB = process.env.NEXT_PUBLIC_USER_WEB_URL ?? "http://localhost:3000";
-
-const CAPABILITIES: Array<{ icon: IconName; title: string; description: string }> = [
-  {
-    icon: "users",
-    title: "用户与邀请",
-    description: "邀请成员加入企业、分配角色与部门、重置密码，并查看用户登录与 MFA 状态。",
-  },
-  {
-    icon: "cpu",
-    title: "模型策略",
-    description: "配置企业默认任务路由、BYOK 开关、外部模型访问、PII 脱敏与用户/企业配额。",
-  },
-  {
-    icon: "zap",
-    title: "规则审批",
-    description: "审批员工提交的自动化规则，查看规则执行记录与命中情况。",
-  },
-  {
-    icon: "file-text",
-    title: "审计日志",
-    description: "按操作者、动作与请求 ID 检索审计事件，支持导出 JSONL / CSV。",
-  },
-  {
-    icon: "database",
-    title: "保留与数据治理",
-    description: "配置邮件保留策略、执行清理任务、管理数据墓碑与用户数据导出请求。",
-  },
-  {
-    icon: "shield",
-    title: "法律保全",
-    description: "创建、审批与解除法律保全（Legal Hold），阻止相关邮件被删除或清理。",
-  },
-];
+import { API_BASE_URL, USER_WEB_URL } from "@/lib/config";
+import { requireAdminToken } from "@/lib/session";
 
 interface HealthState {
   loading: boolean;
@@ -57,15 +40,95 @@ interface HealthState {
   checkedAt?: string;
 }
 
+interface QuickAction {
+  href: string;
+  icon: IconName;
+  title: string;
+  description: string;
+}
+
+const QUICK_ACTIONS: QuickAction[] = [
+  { href: "/invites", icon: "plus", title: "生成邀请链接", description: "邀请新成员加入企业工作区" },
+  { href: "/users", icon: "users", title: "用户管理", description: "调整角色、启用或停用账号" },
+  { href: "/rules", icon: "zap", title: "规则审批", description: "审核员工提交的自动化规则" },
+  { href: "/governance", icon: "shield", title: "合规与保留", description: "保留策略、法律保全与安全管理" },
+];
+
+function isPendingInvite(invite: AdminInvite): boolean {
+  return (
+    !invite.accepted_at &&
+    !invite.revoked_at &&
+    new Date(invite.expires_at).getTime() > Date.now()
+  );
+}
+
+function auditTone(
+  action: string,
+): "primary" | "success" | "warning" | "danger" | "info" | "neutral" {
+  if (action.startsWith("legal_hold")) return "warning";
+  if (action.startsWith("auth.")) return "info";
+  if (action.includes("delete") || action.includes("revoked")) return "danger";
+  if (action.includes("created") || action.includes("accepted")) return "success";
+  if (action.includes("updated") || action.includes("decided")) return "primary";
+  return "neutral";
+}
+
 export default function AdminHomePage() {
   const toast = useToast();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [status, setStatus] = useState<AdminSystemStatus | null>(null);
+  const [users, setUsers] = useState<AdminUser[]>([]);
+  const [invites, setInvites] = useState<AdminInvite[]>([]);
+  const [rules, setRules] = useState<AutomationRule[]>([]);
+  const [holds, setHolds] = useState<LegalHold[]>([]);
+  const [audit, setAudit] = useState<AdminAuditLog[]>([]);
+  const [usage, setUsage] = useState<AdminUsageReport | null>(null);
   const [health, setHealth] = useState<HealthState | null>(null);
+
+  async function load() {
+    const token = requireAdminToken();
+    if (!token) return;
+    setLoading(true);
+    setError("");
+    const client = createApiClient();
+    try {
+      const systemStatus = await client.adminSystemStatus(token);
+      const [userList, inviteList, ruleList, holdList, auditList, usageReport] =
+        await Promise.all([
+          client.adminUsers(token).catch(() => [] as AdminUser[]),
+          client.adminInvites(token).catch(() => [] as AdminInvite[]),
+          client.adminRules(token).catch(() => [] as AutomationRule[]),
+          client.adminLegalHolds(token).catch(() => [] as LegalHold[]),
+          client.adminAuditLogs(token, { limit: 8 }).catch(() => [] as AdminAuditLog[]),
+          client.adminUsageReport(token).catch(() => null),
+        ]);
+      setStatus(systemStatus);
+      setUsers(userList);
+      setInvites(inviteList);
+      setRules(ruleList);
+      setHolds(holdList);
+      setAudit(auditList);
+      setUsage(usageReport);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "加载失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   async function checkHealth() {
     setHealth({ loading: true, ok: null });
     const started = typeof performance !== "undefined" ? performance.now() : Date.now();
     try {
-      const response = await fetch(`${API_BASE}/healthz`, { headers: { Accept: "application/json" } });
+      const response = await fetch(`${API_BASE_URL}/healthz`, {
+        headers: { Accept: "application/json" },
+      });
       const elapsed = (typeof performance !== "undefined" ? performance.now() : Date.now()) - started;
       const latency = Math.max(1, Math.round(elapsed));
       const text = await response.text();
@@ -77,7 +140,7 @@ export default function AdminHomePage() {
           detail: text || "ok",
           checkedAt: new Date().toLocaleTimeString("zh-CN"),
         });
-        toast.success("后端连接正常", `${API_BASE} · ${latency}ms`);
+        toast.success("后端连接正常", `${API_BASE_URL} · ${latency}ms`);
       } else {
         setHealth({ loading: false, ok: false, detail: `HTTP ${response.status}` });
         toast.error("后端返回异常状态", `HTTP ${response.status}`);
@@ -85,188 +148,430 @@ export default function AdminHomePage() {
     } catch (caught) {
       const detail = caught instanceof Error ? caught.message : "网络错误";
       setHealth({ loading: false, ok: false, detail });
-      toast.error("无法连接后端", `${API_BASE} · ${detail}`);
+      toast.error("无法连接后端", `${API_BASE_URL} · ${detail}`);
     }
   }
 
+  const activeUsers = users.filter((user) => user.is_active).length;
+  const mfaUsers = users.filter((user) => user.mfa_enabled).length;
+  const pendingInvites = invites.filter(isPendingInvite);
+  const pendingRules = rules.filter((rule) => rule.status === "pending_approval");
+  const activeHolds = holds.filter((hold) => hold.status === "active");
+  const inProgressHolds = holds.filter(
+    (hold) => hold.status === "pending_approval" || hold.status === "release_pending",
+  );
+
+  const pendingItems: Array<{
+    key: string;
+    href: string;
+    icon: IconName;
+    title: string;
+    meta: string;
+  }> = [
+    ...pendingRules.map((rule) => ({
+      key: `rule-${rule.id}`,
+      href: "/rules",
+      icon: "zap" as IconName,
+      title: `规则待审批：${rule.name}`,
+      meta: `创建于 ${formatDateTime(rule.created_at)}`,
+    })),
+    ...pendingInvites.slice(0, 3).map((invite) => ({
+      key: `invite-${invite.id}`,
+      href: "/invites",
+      icon: "mail" as IconName,
+      title: `邀请待接受：${invite.email}`,
+      meta: `有效期至 ${formatDateTime(invite.expires_at)}`,
+    })),
+    ...inProgressHolds.map((hold) => ({
+      key: `hold-${hold.id}`,
+      href: "/governance",
+      icon: "shield" as IconName,
+      title:
+        hold.status === "pending_approval"
+          ? `法律保全待审批：${hold.target_id}`
+          : `法律保全待解除审批：${hold.target_id}`,
+      meta: hold.reason,
+    })),
+  ];
+
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <div className="sidebar-brand">
-          <span className="brand-mark">
-            <Icon name="shield" size={18} />
-          </span>
-          <span className="brand-text">
-            <span className="brand-name" style={{ display: "block" }}>
-              Harness Admin
+    <main className="page">
+      <PageHeader
+        icon="shield"
+        title="控制台首页"
+        description="组织成员、策略与合规状态总览，快速进入各项管理操作。"
+        actions={
+          <>
+            <Button variant="secondary" icon="refresh" loading={loading} onClick={() => void load()}>
+              刷新
+            </Button>
+            <Link href="/invites" className="btn btn-primary">
+              <Icon name="plus" size={15} />
+              新建邀请
+            </Link>
+          </>
+        }
+      />
+
+      {error ? (
+        <div className="mb-4">
+          <Callout tone="danger" title="部分数据加载失败">
+            {error}
+          </Callout>
+        </div>
+      ) : null}
+
+      <div className="grid grid-stats mb-4">
+        <Link href="/users" className="card card-hover stat-card" style={{ textDecoration: "none" }}>
+          <div className="stat-top">
+            <span className="stat-label">
+              <span className="stat-icon">
+                <Icon name="users" size={15} />
+              </span>
+              用户总数
             </span>
-            <span className="brand-sub">企业管理控制台</span>
-          </span>
-        </div>
-        <nav className="sidebar-nav" aria-label="管理导航">
-          <div className="nav-section-title">管理</div>
-          <a className="nav-item active" href="#overview">
-            <Icon name="home" size={17} className="nav-icon" />
-            概览
-          </a>
-          <div className="nav-section-title">快捷入口</div>
-          <a className="nav-item" href={`${API_BASE}/docs`} target="_blank" rel="noreferrer">
-            <Icon name="file-text" size={17} className="nav-icon" />
-            API 文档
-          </a>
-          <a className="nav-item" href={USER_WEB}>
-            <Icon name="mail" size={17} className="nav-icon" />
-            用户端工作台
-          </a>
-        </nav>
-        <div className="sidebar-footer">
-          <div className="sidebar-tools">
-            <ThemeToggle />
-            <span className="text-xs text-faint">Harness Admin</span>
           </div>
-        </div>
-      </aside>
-
-      <div className="app-main">
-        <header className="topbar">
-          <div className="topbar-crumb">
-            <span>Harness Admin</span>
-            <Icon name="chevron-right" size={13} />
-            <strong>概览</strong>
+          {loading && users.length === 0 ? (
+            <Skeleton className="skeleton-line" style={{ width: "50%", height: 26, marginTop: 8 }} />
+          ) : (
+            <div className="stat-value">{users.length}</div>
+          )}
+          <div className="stat-meta">
+            活跃 {activeUsers} · MFA {mfaUsers}
           </div>
-          <div className="topbar-spacer" />
-          <Badge tone="primary">企业管理后台</Badge>
-        </header>
+        </Link>
 
-        <main className="page" id="overview">
-          <PageHeader
-            icon="shield"
-            title="管理控制台"
-            description="用户与邀请、模型策略、审计日志、合规保留的统一管理入口。"
-            actions={
+        <Link href="/invites" className="card card-hover stat-card" style={{ textDecoration: "none" }}>
+          <div className="stat-top">
+            <span className="stat-label">
+              <span className="stat-icon">
+                <Icon name="mail" size={15} />
+              </span>
+              待接受邀请
+            </span>
+          </div>
+          {loading && invites.length === 0 ? (
+            <Skeleton className="skeleton-line" style={{ width: "50%", height: 26, marginTop: 8 }} />
+          ) : (
+            <div className="stat-value">{pendingInvites.length}</div>
+          )}
+          <div className="stat-meta">共 {invites.length} 条邀请记录</div>
+        </Link>
+
+        <Link href="/rules" className="card card-hover stat-card" style={{ textDecoration: "none" }}>
+          <div className="stat-top">
+            <span className="stat-label">
+              <span className="stat-icon">
+                <Icon name="zap" size={15} />
+              </span>
+              待审批规则
+            </span>
+          </div>
+          {loading && rules.length === 0 ? (
+            <Skeleton className="skeleton-line" style={{ width: "50%", height: 26, marginTop: 8 }} />
+          ) : (
+            <div className="stat-value">{pendingRules.length}</div>
+          )}
+          <div className="stat-meta">共 {rules.length} 条自动化规则</div>
+        </Link>
+
+        <Link
+          href="/governance"
+          className="card card-hover stat-card"
+          style={{ textDecoration: "none" }}
+        >
+          <div className="stat-top">
+            <span className="stat-label">
+              <span className="stat-icon">
+                <Icon name="shield" size={15} />
+              </span>
+              生效法律保全
+            </span>
+          </div>
+          {loading && holds.length === 0 ? (
+            <Skeleton className="skeleton-line" style={{ width: "50%", height: 26, marginTop: 8 }} />
+          ) : (
+            <div className="stat-value">{activeHolds.length}</div>
+          )}
+          <div className="stat-meta">流程中 {inProgressHolds.length} 条</div>
+        </Link>
+
+        <Link href="/usage" className="card card-hover stat-card" style={{ textDecoration: "none" }}>
+          <div className="stat-top">
+            <span className="stat-label">
+              <span className="stat-icon">
+                <Icon name="bar-chart" size={15} />
+              </span>
+              本月 Token
+            </span>
+          </div>
+          {loading && !usage ? (
+            <Skeleton className="skeleton-line" style={{ width: "50%", height: 26, marginTop: 8 }} />
+          ) : (
+            <div className="stat-value">{usage ? formatCompact(usage.total_tokens) : "—"}</div>
+          )}
+          <div className="stat-meta">
+            {usage
+              ? `${formatNumber(usage.calls)} 次调用 · OCR ${usage.ocr_pages} 页`
+              : "暂无用量数据"}
+          </div>
+        </Link>
+      </div>
+
+      <div className="quick-grid mb-5">
+        {QUICK_ACTIONS.map((action) => (
+          <Link key={action.href} href={action.href} className="quick-tile">
+            <span className="quick-tile-icon">
+              <Icon name={action.icon} size={17} />
+            </span>
+            <span>
+              <span className="quick-tile-title" style={{ display: "block" }}>
+                {action.title}
+              </span>
+              <span className="quick-tile-desc" style={{ display: "block" }}>
+                {action.description}
+              </span>
+            </span>
+          </Link>
+        ))}
+      </div>
+
+      <div
+        className="grid"
+        style={{
+          gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))",
+          alignItems: "start",
+        }}
+      >
+        <div className="stack">
+          <Card className="card-pad">
+            <div className="flex justify-between items-center gap-2 mb-3">
+              <h2 className="card-title">
+                <Icon name="server" size={16} className="card-title-icon" />
+                系统状态
+              </h2>
               <Button
                 variant="secondary"
+                size="sm"
                 icon="refresh"
                 loading={Boolean(health?.loading)}
                 onClick={() => void checkHealth()}
               >
-                检查后端连接
+                检查连接
               </Button>
-            }
-          />
-
-          <div className="ai-panel mb-4">
-            <div className="ai-panel-head">
-              <span className="ai-panel-badge">
-                <Icon name="sparkles" size={15} />
-                欢迎使用企业管理后台
-              </span>
             </div>
-            <div className="ai-panel-body">
-              企业邮件智能体已覆盖安全认证、模型网关与配额、自动化规则审批、审计日志、
-              保留策略与法律保全等治理能力。管理接口受角色权限与 MFA 保护，可通过后端
-              OpenAPI 文档查看并调用。
-            </div>
-          </div>
 
-          <div className="grid grid-2 mb-4" style={{ alignItems: "start" }}>
-            <Card className="card-pad">
-              <h2 className="card-title mb-3">
-                <Icon name="server" size={16} className="card-title-icon" />
-                后端服务状态
-              </h2>
+            {status ? (
               <div className="stack-sm">
+                <div className="flex justify-between gap-3 wrap items-center">
+                  <span className="text-sm text-muted">应用</span>
+                  <span className="text-sm font-semibold" style={{ color: "var(--fg)" }}>
+                    {status.app_name}{" "}
+                    <span className="text-faint" style={{ fontWeight: 400 }}>
+                      v{status.version}
+                    </span>
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3 wrap items-center">
+                  <span className="text-sm text-muted">运行环境</span>
+                  <Badge tone="info">{status.app_env}</Badge>
+                </div>
+                <div className="flex justify-between gap-3 wrap items-center">
+                  <span className="text-sm text-muted">数据库</span>
+                  <Badge tone={status.database_ok ? "success" : "danger"} dot>
+                    {status.database_ok ? "连接正常" : "连接异常"}
+                  </Badge>
+                </div>
+                <div className="flex justify-between gap-3 wrap items-center">
+                  <span className="text-sm text-muted">管理员初始化</span>
+                  <Badge tone={status.bootstrap_completed ? "success" : "warning"} dot>
+                    {status.bootstrap_completed ? "已完成" : "未完成"}
+                  </Badge>
+                </div>
+                <div className="divider" style={{ margin: "6px 0" }} />
                 <div className="flex gap-2 items-center wrap">
-                  <span className="text-sm text-muted">API 地址</span>
-                  <span className="chip mono">{API_BASE}</span>
+                  <span className="text-xs text-muted" style={{ width: 56 }}>
+                    API
+                  </span>
+                  <span className="chip mono" style={{ fontSize: 11.5 }}>
+                    {API_BASE_URL}
+                  </span>
+                </div>
+                <div className="flex gap-2 items-center wrap">
+                  <span className="text-xs text-muted" style={{ width: 56 }}>
+                    用户端
+                  </span>
+                  <span className="chip mono" style={{ fontSize: 11.5 }}>
+                    {USER_WEB_URL}
+                  </span>
                 </div>
                 {health ? (
                   health.loading ? (
-                    <div className="loading-panel" style={{ padding: 16 }}>
+                    <div className="loading-panel" style={{ padding: 12 }}>
                       <span className="spinner" />
-                      正在检查…
+                      检查中…
                     </div>
                   ) : (
                     <Callout
                       tone={health.ok ? "success" : "danger"}
-                      title={health.ok ? "连接正常" : "连接失败"}
+                      title={health.ok ? "后端连接正常" : "后端连接失败"}
                     >
                       {health.ok
-                        ? `响应耗时 ${health.latency}ms · 检查于 ${health.checkedAt}`
+                        ? `延迟 ${health.latency}ms · 检查于 ${health.checkedAt}`
                         : health.detail}
                     </Callout>
                   )
-                ) : (
-                  <Callout tone="neutral" icon="info">
-                    点击右上角“检查后端连接”测试后端服务可达性。
-                  </Callout>
-                )}
-                {health?.ok && health.detail ? (
-                  <pre className="attachment-text" style={{ maxHeight: 120 }}>
-                    {health.detail}
-                  </pre>
                 ) : null}
               </div>
-            </Card>
-
-            <Card className="card-pad">
-              <h2 className="card-title mb-3">
-                <Icon name="file-text" size={16} className="card-title-icon" />
-                API 文档与接入
-              </h2>
-              <p className="text-sm text-muted" style={{ lineHeight: 1.65 }}>
-                所有管理能力均通过 REST API 提供，并受角色权限与 MFA 保护。打开接口文档可查看
-                请求参数、响应结构与在线调试。
-              </p>
-              <div className="form-actions mt-4">
-                <a
-                  className="btn btn-primary"
-                  href={`${API_BASE}/docs`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <Icon name="external-link" size={15} />
-                  打开 API 文档
-                </a>
-                <a className="btn btn-secondary" href={USER_WEB}>
-                  <Icon name="mail" size={15} />
-                  返回用户端
-                </a>
+            ) : loading ? (
+              <div className="stack-sm">
+                <Skeleton className="skeleton-line" style={{ width: "80%" }} />
+                <Skeleton className="skeleton-line" style={{ width: "65%" }} />
+                <Skeleton className="skeleton-line" style={{ width: "72%" }} />
               </div>
-            </Card>
-          </div>
+            ) : (
+              <p className="text-sm text-muted">暂无系统状态数据。</p>
+            )}
+          </Card>
 
-          <div className="section-label">管理能力</div>
-          <div className="grid grid-auto">
-            {CAPABILITIES.map((capability) => (
-              <Card
-                key={capability.title}
-                className="card-pad card-hover"
-                style={{ display: "grid", gap: 8 }}
+          <Card className="list-card">
+            <div className="card-header">
+              <h2 className="card-title">
+                <Icon name="file-text" size={16} className="card-title-icon" />
+                最新审计
+              </h2>
+              <Link href="/audit" className="stat-link inline-flex items-center gap-1">
+                查看全部
+                <Icon name="chevron-right" size={13} />
+              </Link>
+            </div>
+            {loading && audit.length === 0 ? (
+              <div className="card-body stack-sm">
+                <Skeleton className="skeleton-line" style={{ width: "85%" }} />
+                <Skeleton className="skeleton-line" style={{ width: "70%" }} />
+                <Skeleton className="skeleton-line" style={{ width: "80%" }} />
+              </div>
+            ) : audit.length === 0 ? (
+              <div className="card-body text-sm text-muted">暂无审计记录。</div>
+            ) : (
+              <div>
+                {audit.map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="flex items-center gap-2"
+                    style={{
+                      padding: "10px 20px",
+                      borderBottom: "1px solid var(--border)",
+                    }}
+                  >
+                    <Badge tone={auditTone(entry.action)}>{entry.action}</Badge>
+                    <div className="grow truncate text-sm">
+                      <span className="font-semibold" style={{ color: "var(--fg)" }}>
+                        {entry.actor_email || "system"}
+                      </span>{" "}
+                      <span className="text-muted">→ {entry.resource_type}</span>
+                    </div>
+                    <span className="text-xs text-faint" style={{ whiteSpace: "nowrap" }}>
+                      {formatTime(entry.created_at)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+
+        <div className="stack">
+          <Card className="list-card">
+            <div className="card-header">
+              <h2 className="card-title">
+                <Icon name="layers" size={16} className="card-title-icon" />
+                待处理事项
+              </h2>
+              <Badge tone={pendingItems.length > 0 ? "warning" : "neutral"}>
+                {pendingItems.length}
+              </Badge>
+            </div>
+            {loading ? (
+              <div className="card-body stack-sm">
+                <Skeleton className="skeleton-line" style={{ width: "80%" }} />
+                <Skeleton className="skeleton-line" style={{ width: "60%" }} />
+              </div>
+            ) : pendingItems.length === 0 ? (
+              <EmptyState
+                icon="check-circle"
+                title="当前没有待处理事项"
+                description="新的规则审批、待接受邀请或法律保全流程会出现在这里。"
+              />
+            ) : (
+              <div>
+                {pendingItems.slice(0, 6).map((item) => (
+                  <Link
+                    key={item.key}
+                    href={item.href}
+                    className="flex gap-2 items-center"
+                    style={{
+                      padding: "12px 20px",
+                      borderBottom: "1px solid var(--border)",
+                      textDecoration: "none",
+                      color: "inherit",
+                    }}
+                  >
+                    <span
+                      className="stat-icon"
+                      style={{ width: 30, height: 30, borderRadius: 9 }}
+                    >
+                      <Icon name={item.icon} size={15} />
+                    </span>
+                    <span className="grow" style={{ minWidth: 0 }}>
+                      <span
+                        className="text-sm font-semibold truncate"
+                        style={{ display: "block", color: "var(--fg)" }}
+                      >
+                        {item.title}
+                      </span>
+                      <span className="text-xs text-muted truncate" style={{ display: "block" }}>
+                        {item.meta}
+                      </span>
+                    </span>
+                    <Icon name="chevron-right" size={14} className="text-faint" />
+                  </Link>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card className="card-pad">
+            <h2 className="card-title mb-3">
+              <Icon name="external-link" size={16} className="card-title-icon" />
+              快捷工具
+            </h2>
+            <div className="stack-sm">
+              <a
+                className="btn btn-secondary btn-block"
+                href={`${API_BASE_URL}/docs`}
+                target="_blank"
+                rel="noreferrer"
+                style={{ textDecoration: "none" }}
               >
-                <div className="flex gap-3 items-center">
-                  <span className="stat-icon">
-                    <Icon name={capability.icon} size={16} />
-                  </span>
-                  <span style={{ fontWeight: 650, fontSize: 14 }}>{capability.title}</span>
-                </div>
-                <p className="text-sm text-muted" style={{ lineHeight: 1.6 }}>
-                  {capability.description}
-                </p>
-                <a
-                  className="stat-link inline-flex items-center gap-1"
-                  href={`${API_BASE}/docs`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  查看接口
-                  <Icon name="arrow-right" size={13} />
-                </a>
-              </Card>
-            ))}
-          </div>
-        </main>
+                <Icon name="file-text" size={15} />
+                打开 API 文档
+              </a>
+              <a
+                className="btn btn-secondary btn-block"
+                href={USER_WEB_URL}
+                style={{ textDecoration: "none" }}
+              >
+                <Icon name="mail" size={15} />
+                前往用户端工作台
+              </a>
+            </div>
+            <p className="text-xs text-faint mt-3" style={{ lineHeight: 1.6 }}>
+              管理接口需要 admin 角色且已启用 MFA；合规官 / 法务官的审批接口需使用对应角色账号调用。
+            </p>
+          </Card>
+        </div>
       </div>
-    </div>
+    </main>
   );
 }
