@@ -547,13 +547,23 @@ def submit_draft(
             details={"warnings": warnings},
         )
     key = (idempotency_key or f"draft:{draft.id}").strip()
-    duplicate = db.scalar(select(OutboxItem).where(OutboxItem.idempotency_key == key))
+    duplicate = db.scalar(
+        select(OutboxItem).where(
+            OutboxItem.idempotency_key == key,
+            OutboxItem.user_id == user.id,
+        )
+    )
     if duplicate is not None:
         return {
             "draft": serialize_draft(draft),
             "outbox": serialize_outbox(duplicate),
             "warnings": list(duplicate.warnings or []),
         }
+    if db.scalar(select(OutboxItem).where(OutboxItem.idempotency_key == key)) is not None:
+        raise ConflictError(
+            "Idempotency key is already used by another send request.",
+            code="idempotency_key_conflict",
+        )
     item = OutboxItem(
         user_id=user.id,
         account_id=account.id,

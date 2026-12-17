@@ -112,7 +112,7 @@ def test_p2_draft_generation_confirmed_send_and_outbox(client, db_session):
     submitted = client.post(
         f"/api/v1/email/drafts/{draft_id}/submit",
         headers=headers,
-        json={"confirm_warnings": True},
+        json={"confirm_warnings": True, "idempotency_key": "shared-send-key"},
     )
     assert submitted.status_code == 200, submitted.text
     body = submitted.json()
@@ -127,7 +127,7 @@ def test_p2_draft_generation_confirmed_send_and_outbox(client, db_session):
     duplicate = client.post(
         f"/api/v1/email/drafts/{draft_id}/submit",
         headers=headers,
-        json={"confirm_warnings": True},
+        json={"confirm_warnings": True, "idempotency_key": "shared-send-key"},
     )
     assert duplicate.status_code == 404
     visible = client.get("/api/v1/email/drafts", headers=headers)
@@ -140,6 +140,31 @@ def test_p2_draft_generation_confirmed_send_and_outbox(client, db_session):
     sent_item = next(item for item in outbox.json() if item["id"] == outbox_id)
     assert sent_item["status"] == "sent"
     assert sent_item["draft_id"] is None
+
+    # An idempotency key belonging to another user cannot be reused or leaked.
+    other_headers = _employee_headers(
+        client, db_session, email="p2idem@example.com", username="p2idem"
+    )
+    other_account = _bind_and_sync(client, other_headers)
+    other_draft = client.post(
+        "/api/v1/email/drafts",
+        headers=other_headers,
+        json={
+            "account_id": other_account["id"],
+            "mode": "new",
+            "to": ["client@example.com"],
+            "subject": "Idempotency conflict",
+            "body_text": "Body",
+            "generate_with_ai": False,
+        },
+    )
+    assert other_draft.status_code == 201, other_draft.text
+    conflict = client.post(
+        f"/api/v1/email/drafts/{other_draft.json()['id']}/submit",
+        headers=other_headers,
+        json={"confirm_warnings": True, "idempotency_key": "shared-send-key"},
+    )
+    assert conflict.status_code == 409
 
     # Outbox processing endpoint is idempotent for already sent items.
     processed = client.post("/api/v1/email/outbox/process", headers=headers)
