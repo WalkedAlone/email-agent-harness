@@ -242,7 +242,7 @@ export interface EmailDraft {
 
 export interface OutboxItem {
   id: string;
-  draft_id: string;
+  draft_id: string | null;
   account_id: string;
   idempotency_key: string;
   status: string;
@@ -292,6 +292,7 @@ export interface ExtractedTask {
   source: string;
   created_at: string;
   updated_at: string;
+  deleted_at?: string | null;
 }
 
 export interface ExtractedEvent {
@@ -310,6 +311,7 @@ export interface ExtractedEvent {
   source: string;
   created_at: string;
   updated_at: string;
+  deleted_at?: string | null;
 }
 
 export interface ModelCredential {
@@ -814,7 +816,7 @@ export class ApiClient {
 
   drafts(
     token: string,
-    params?: { limit?: number; include_sent?: boolean },
+    params?: { limit?: number },
   ): Promise<EmailDraft[]> {
     return this.get(`/api/v1/email/drafts${queryString(params)}`, token);
   }
@@ -891,8 +893,28 @@ export class ApiClient {
     return this.delete(`/api/v1/extractions/tasks/${taskId}`, token);
   }
 
+  restoreExtractedTask(token: string, taskId: string): Promise<ExtractedTask> {
+    return this.post(`/api/v1/extractions/tasks/${taskId}/restore`, undefined, token);
+  }
+
+  purgeExtractedTask(token: string, taskId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/extractions/tasks/${taskId}/purge`, token);
+  }
+
   deleteExtractedEvent(token: string, eventId: string): Promise<{ message: string }> {
     return this.delete(`/api/v1/extractions/events/${eventId}`, token);
+  }
+
+  restoreExtractedEvent(token: string, eventId: string): Promise<ExtractedEvent> {
+    return this.post(`/api/v1/extractions/events/${eventId}/restore`, undefined, token);
+  }
+
+  purgeExtractedEvent(token: string, eventId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/extractions/events/${eventId}/purge`, token);
+  }
+
+  deletedExtractions(token: string): Promise<{ tasks: ExtractedTask[]; events: ExtractedEvent[] }> {
+    return this.get("/api/v1/extractions/deleted", token);
   }
 
   async extractionIcal(token: string, status = "confirmed"): Promise<string> {

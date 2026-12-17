@@ -97,12 +97,11 @@ export default function GmailCallbackPage() {
                 </h1>
                 <p className="auth-card-subtitle">
                   <strong style={{ color: "var(--fg)" }}>{account.email_address}</strong>{" "}
-                  已绑定为 Gmail 只读账号，可在邮箱账号页点击“同步”拉取最近邮件。
+                  已绑定为 Gmail 账号，可在邮箱账号页点击“同步”拉取邮件，也可在草稿页选择该账号发信。
                 </p>
                 <div className="mt-4">
                   <Callout tone="info" icon="info">
-                    当前 Gmail OAuth 仅授予只读权限：支持同步、搜索与 AI 分析，不支持通过 Gmail
-                    发信；如需通过 Gmail 发信，请使用“IMAP / SMTP 邮箱”中的 Gmail 应用专用密码预设。
+                    当前 Gmail 账号已授予同步与发信权限（gmail.readonly + gmail.send），可在草稿页选择该账号发送邮件。
                   </Callout>
                 </div>
                 <div className="auth-form">

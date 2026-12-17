@@ -10,12 +10,13 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.connectors.email.base import (
+    AuthExpiredError,
     ConnectorError,
     OutgoingMessage,
     PermanentError,
     UnsupportedCapabilityError,
 )
-from app.connectors.email.factory import account_context, build_connector
+from app.connectors.email.factory import account_context, build_connector, encrypt_credentials
 from app.core.config import get_settings
 from app.core.exceptions import AppError, ConflictError, NotFoundError
 from app.core.text import clean_text
@@ -106,7 +107,7 @@ def _account_can_send(account: EmailAccount) -> bool:
     if account.provider == "mock":
         return True
     if account.provider == "gmail":
-        return False
+        return True
     if account.provider == "imap":
         return bool((account.provider_config or {}).get("smtp_host"))
     return False
@@ -195,14 +196,10 @@ def get_draft_owned(db: Session, user: User, draft_id: str) -> EmailDraft:
     return draft
 
 
-def list_drafts(
-    db: Session, user: User, *, limit: int = 50, include_sent: bool = False
-) -> list[EmailDraft]:
+def list_drafts(db: Session, user: User, *, limit: int = 50) -> list[EmailDraft]:
+    # Sent drafts are physically removed after delivery; remaining rows are
+    # editable drafts (or failed sends awaiting user action).
     stmt = select(EmailDraft).where(EmailDraft.user_id == user.id)
-    if not include_sent:
-        # Sent drafts are kept only as outbox references and disappear from
-        # the drafts list automatically after a successful send.
-        stmt = stmt.where(EmailDraft.status != "sent")
     return list(db.scalars(stmt.order_by(EmailDraft.updated_at.desc()).limit(limit)).all())
 
 
@@ -370,6 +367,21 @@ def delete_draft(db: Session, user: User, draft_id: str) -> None:
     draft = get_draft_owned(db, user, draft_id)
     if draft.status == "sent":
         raise AppError("draft_already_sent", "Sent drafts cannot be deleted.", status_code=400)
+    active_outbox = db.scalar(
+        select(OutboxItem).where(
+            OutboxItem.draft_id == draft.id,
+            OutboxItem.status.in_(["queued", "sending"]),
+        )
+    )
+    if active_outbox is not None:
+        raise AppError(
+            "draft_sending_in_progress",
+            "Draft is queued for sending and cannot be deleted until delivery finishes.",
+            status_code=409,
+        )
+    # Failed outbox history is retained even though the draft itself is removed.
+    for item in db.scalars(select(OutboxItem).where(OutboxItem.draft_id == draft.id)).all():
+        item.draft_id = None
     db.delete(draft)
     record_audit(
         db,
@@ -399,10 +411,17 @@ def list_outbox(db: Session, user: User, *, limit: int = 50) -> list[OutboxItem]
     )
 
 
+def _persist_refreshed_credentials(
+    account: EmailAccount, context: Any, original_credentials: dict[str, Any]
+) -> None:
+    if context.credentials != original_credentials:
+        account.credentials_encrypted = encrypt_credentials(context.credentials)
+
+
 def process_outbox_item(db: Session, item: OutboxItem) -> OutboxItem:
     if item.status == "sent":
         return item
-    draft = db.get(EmailDraft, item.draft_id)
+    draft = db.get(EmailDraft, item.draft_id) if item.draft_id else None
     account = db.get(EmailAccount, item.account_id)
     if draft is None or account is None:
         item.status = "failed"
@@ -438,10 +457,16 @@ def process_outbox_item(db: Session, item: OutboxItem) -> OutboxItem:
         references=references,
     )
     item.attempts += 1
+    context = account_context(account)
+    original_credentials = dict(context.credentials)
     try:
-        result = connector.send(account_context(account), outgoing)
+        result = connector.send(context, outgoing)
     except (ConnectorError, UnsupportedCapabilityError, PermanentError) as exc:
+        _persist_refreshed_credentials(account, context, original_credentials)
         item.last_error = str(exc)[:1000]
+        if isinstance(exc, AuthExpiredError):
+            account.status = "needs_reauth"
+            account.sync_error = str(exc)[:1000]
         if item.attempts >= item.max_attempts:
             item.status = "failed"
             draft.status = "failed"
@@ -459,20 +484,25 @@ def process_outbox_item(db: Session, item: OutboxItem) -> OutboxItem:
         )
         db.commit()
         return item
+    _persist_refreshed_credentials(account, context, original_credentials)
+    draft_id = draft.id
+    draft.status = "sent"
     item.status = "sent"
     item.sent_at = utc_now()
     item.next_attempt_at = None
     item.last_error = None
     item.provider_message_id = result.provider_message_id
     item.updated_at = utc_now()
-    draft.status = "sent"
+    # Sent drafts are physically deleted; outbox history retains provider id.
+    item.draft_id = None
+    db.delete(draft)
     record_audit(
         db,
         "outbox.sent",
         actor=None,
         resource_type="outbox",
         resource_id=item.id,
-        details={"draft_id": draft.id, "provider_message_id": result.provider_message_id},
+        details={"draft_id": draft_id, "provider_message_id": result.provider_message_id},
     )
     db.commit()
     return item
@@ -537,6 +567,7 @@ def submit_draft(
     )
     db.add(item)
     draft.status = "submitted"
+    draft_snapshot = serialize_draft(draft)
     db.flush()
     record_audit(
         db,
@@ -548,8 +579,12 @@ def submit_draft(
     )
     db.commit()
     item = process_outbox_item(db, item)
+    if item.status == "sent":
+        draft_snapshot["status"] = "sent"
+    elif item.status == "failed":
+        draft_snapshot["status"] = "failed"
     return {
-        "draft": serialize_draft(draft),
+        "draft": draft_snapshot,
         "outbox": serialize_outbox(item),
         "warnings": warnings,
     }
@@ -559,6 +594,12 @@ def retry_outbox(db: Session, user: User, outbox_id: str) -> OutboxItem:
     item = get_outbox_owned(db, user, outbox_id)
     if item.status not in {"failed", "queued"}:
         raise AppError("outbox_not_retryable", "Only failed or queued items can be retried.", status_code=400)
+    if item.draft_id is None:
+        raise AppError(
+            "outbox_not_retryable",
+            "The original draft no longer exists; this outbox record is audit history only.",
+            status_code=400,
+        )
     was_failed = item.status == "failed"
     item.status = "queued"
     item.next_attempt_at = None

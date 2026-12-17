@@ -1,9 +1,11 @@
-"""Gmail API connector and OAuth helpers (read-only phase)."""
+"""Gmail API connector and OAuth helpers (read-only sync plus send)."""
 
 from __future__ import annotations
 
 import base64
 from datetime import UTC, datetime
+from email.message import EmailMessage as MimeEmailMessage
+from email.utils import formataddr, make_msgid
 from typing import Any
 from urllib.parse import urlencode
 
@@ -20,7 +22,6 @@ from app.connectors.email.base import (
     SendResult,
     SyncPage,
     TransientError,
-    UnsupportedCapabilityError,
 )
 from app.connectors.email.imap import decode_header_value
 from app.core.config import get_settings
@@ -213,20 +214,52 @@ class GmailConnector:
         self.settings = get_settings()
 
     def send(self, context: AccountContext, message: OutgoingMessage) -> SendResult:
-        raise UnsupportedCapabilityError("Gmail sending is not enabled in this phase.")
+        mime = MimeEmailMessage()
+        mime["From"] = formataddr((context.email_address, context.email_address))
+        mime["To"] = ", ".join(message.to_addresses)
+        if message.cc_addresses:
+            mime["Cc"] = ", ".join(message.cc_addresses)
+        if message.bcc_addresses:
+            mime["Bcc"] = ", ".join(message.bcc_addresses)
+        mime["Subject"] = message.subject
+        mime["Message-ID"] = make_msgid()
+        if message.in_reply_to:
+            mime["In-Reply-To"] = f"<{message.in_reply_to.strip('<>')}>"
+        if message.references:
+            mime["References"] = " ".join(
+                f"<{ref.strip('<>')}>" for ref in message.references
+            )
+        mime.set_content(message.body_text or "")
+        if message.body_html:
+            mime.add_alternative(message.body_html, subtype="html")
+        raw = base64.urlsafe_b64encode(mime.as_bytes()).decode("ascii")
+        response = self._request(
+            context, "POST", "/messages/send", json_body={"raw": raw}
+        )
+        payload = response.json()
+        message_id = str(payload.get("id") or "").strip()
+        if not message_id:
+            raise PermanentError("Gmail send response did not include a message id.")
+        return SendResult(provider_message_id=message_id)
 
     def capabilities(self) -> dict[str, Any]:
         return {
             "sync": True,
-            "send": False,
+            "send": True,
             "search": True,
             "attachments_metadata": True,
             "watch": True,
         }
 
-    def _access_token(self, context: AccountContext) -> str:
+    def _access_token(self, context: AccountContext, *, force: bool = False) -> str:
         token = context.credentials.get("access_token")
-        if token:
+        expires_at = context.credentials.get("expires_at")
+        now = int(utc_now().timestamp())
+        try:
+            expires_ts = int(float(expires_at)) if expires_at is not None else None
+        except (TypeError, ValueError):
+            expires_ts = None
+        if not force and token and (expires_ts is None or expires_ts > now + 60):
             return str(token)
         refresh_token = context.credentials.get("refresh_token")
         if not refresh_token:
@@ -258,29 +291,64 @@ class GmailConnector:
         token = payload.get("access_token")
         if not token:
             raise AuthExpiredError("Gmail refresh did not return an access token.")
-        context.credentials["access_token"] = token
+        context.credentials["access_token"] = str(token)
+        expires_in = payload.get("expires_in")
+        try:
+            expires_seconds = int(expires_in) if expires_in is not None else 3600
+        except (TypeError, ValueError):
+            expires_seconds = 3600
+        context.credentials["expires_at"] = now + max(60, expires_seconds)
+        if payload.get("refresh_token"):
+            context.credentials["refresh_token"] = str(payload["refresh_token"])
+        if payload.get("scope"):
+            context.credentials["scope"] = str(payload["scope"])
         return str(token)
 
-    def _headers(self, context: AccountContext) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._access_token(context)}"}
+    def _headers(self, context: AccountContext, *, force_refresh: bool = False) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self._access_token(context, force=force_refresh)}"}
 
-    def _get(self, context: AccountContext, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        try:
-            response = httpx.get(
-                f"{GMAIL_API_BASE}{path}",
-                headers=self._headers(context),
-                params=params,
-                timeout=self.settings.model_timeout_seconds,
-            )
-        except httpx.HTTPError as exc:
-            raise TransientError(f"Gmail request failed: {exc}") from exc
-        if response.status_code == 429:
-            raise TransientError("Gmail rate limit reached.")
-        if response.status_code in (401, 403):
-            raise AuthExpiredError("Gmail authorization expired.")
-        if response.status_code >= 400:
-            raise PermanentError(f"Gmail request failed: {response.status_code}")
-        return response.json()
+    def _request(
+        self,
+        context: AccountContext,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+    ):
+        for attempt in range(2):
+            try:
+                response = httpx.request(
+                    method,
+                    f"{GMAIL_API_BASE}{path}",
+                    headers=self._headers(context, force_refresh=attempt > 0),
+                    params=params,
+                    json=json_body,
+                    timeout=self.settings.model_timeout_seconds,
+                )
+            except httpx.HTTPError as exc:
+                raise TransientError(f"Gmail request failed: {exc}") from exc
+            if response.status_code == 401 and attempt == 0:
+                context.credentials.pop("access_token", None)
+                context.credentials["expires_at"] = 0
+                continue
+            if response.status_code == 429:
+                raise TransientError("Gmail rate limit reached.")
+            if response.status_code in (401, 403):
+                raise AuthExpiredError(
+                    "Gmail authorization expired or missing required scope; please re-authorize."
+                )
+            if response.status_code >= 500:
+                raise TransientError(f"Gmail request failed: {response.status_code}")
+            if response.status_code >= 400:
+                raise PermanentError(f"Gmail request failed: {response.status_code}")
+            return response
+        raise TransientError("Gmail request failed after token refresh.")
+
+    def _get(
+        self, context: AccountContext, path: str, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        return self._request(context, "GET", path, params=params).json()
 
     def test_connection(self, context: AccountContext) -> None:
         self._get(context, "/profile")

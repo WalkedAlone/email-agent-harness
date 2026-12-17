@@ -33,6 +33,13 @@ Windows 可使用 `deploy\scripts\backup.ps1` 与 `deploy\scripts\restore.ps1 -B
 
 备份内容包括 PostgreSQL dump、MinIO 数据卷压缩包和删除墓碑（tombstones）导出；默认保留 30 天，可通过 `HARNESS_BACKUP_RETENTION_DAYS` 调整。恢复后脚本会调用 `python -m app.cli apply-tombstones`，防止已永久删除的邮件因恢复旧备份而重新出现。
 
+## Gmail OAuth 与时间解析配置
+
+- **Gmail OAuth（同步 + 发信）**：在 `.env` 设置 `HARNESS_GMAIL_CLIENT_ID`、`HARNESS_GMAIL_CLIENT_SECRET`，并在 Google Cloud Console 启用 Gmail API、配置 OAuth 同意屏幕。生产环境需将回调地址设置为公网 HTTPS 地址（示例：`https://mail.example.com/accounts/gmail/callback`），并同步设置 `HARNESS_GMAIL_REDIRECT_URI`；该路径由前端 `user-web` 提供，Nginx 仅需保持现有 `/` 反向代理与 HTTPS 转发。`HARNESS_GMAIL_SCOPES` 默认包含 `gmail.readonly` 与 `gmail.send`；修改环境变量后重建 backend 容器。
+- **Gmail 应用专用密码**：无需 Google Cloud 项目，在 Google 账号开启两步验证生成应用专用密码后，在页面“邮箱账号 → IMAP / SMTP 邮箱”选择“Gmail（应用专用密码）”预设即可。
+- **时间解析时区**：`HARNESS_LOCAL_TIMEZONE_OFFSET_MINUTES` 默认 `480`（UTC+8），用于解析邮件正文中的相对日期/时间和无时区时间；海外部署请按目标时区设置固定偏移量（不支持夏令时自动切换）。
+- 升级到包含迁移 `0005_p4_refinements` 的版本后，后端启动时会自动添加提取项软删除字段并把 Outbox 的草稿外键调整为 `SET NULL`（已发送草稿会被物理清理，Outbox 历史保留）。
+
 ## 定期维护
 
 ```bash

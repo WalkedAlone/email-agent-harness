@@ -98,6 +98,7 @@ services:
       HARNESS_GMAIL_CLIENT_ID: ${HARNESS_GMAIL_CLIENT_ID:-}
       HARNESS_GMAIL_CLIENT_SECRET: ${HARNESS_GMAIL_CLIENT_SECRET:-}
       HARNESS_GMAIL_REDIRECT_URI: ${HARNESS_GMAIL_REDIRECT_URI:-http://localhost:3000/accounts/gmail/callback}
+      HARNESS_GMAIL_SCOPES: "${HARNESS_GMAIL_SCOPES:-https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send}"
       HARNESS_LOCAL_TIMEZONE_OFFSET_MINUTES: ${HARNESS_LOCAL_TIMEZONE_OFFSET_MINUTES:-480}
     ports:
       - "8000:8000"

@@ -49,21 +49,30 @@ export default function TasksPage() {
   const [status, setStatus] = useState("");
   const [tasks, setTasks] = useState<ExtractedTask[]>([]);
   const [events, setEvents] = useState<ExtractedEvent[]>([]);
+  const [deletedTasks, setDeletedTasks] = useState<ExtractedTask[]>([]);
+  const [deletedEvents, setDeletedEvents] = useState<ExtractedEvent[]>([]);
   const [dueMap, setDueMap] = useState<Record<string, string>>({});
   const [startMap, setStartMap] = useState<Record<string, string>>({});
   const [endMap, setEndMap] = useState<Record<string, string>>({});
   const [locationMap, setLocationMap] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
 
   async function load(nextStatus = status) {
     const token = requireAccessToken();
     if (!token) return;
     setLoading(true);
     try {
-      const data = await createApiClient().extractions(token, nextStatus || undefined);
+      const client = createApiClient();
+      const [data, deleted] = await Promise.all([
+        client.extractions(token, nextStatus || undefined),
+        client.deletedExtractions(token),
+      ]);
       setTasks(data.tasks);
       setEvents(data.events);
+      setDeletedTasks(deleted.tasks);
+      setDeletedEvents(deleted.events);
     } catch (caught) {
       toast.error("加载失败", caught instanceof Error ? caught.message : t("loadFailed"));
     } finally {
@@ -120,20 +129,21 @@ export default function TasksPage() {
     if (!token) return;
     const ok = await confirm({
       title: `删除待办“${task.title}”？`,
-      description: "删除后该待办将从列表中永久移除，不可恢复；已导出的 iCal 文件不受影响。",
+      description: "删除后可在页面底部“最近删除”中恢复；已导出的 iCal 文件不受影响。",
       confirmLabel: "删除",
       danger: true,
     });
     if (!ok) return;
-    setBusy(true);
+    const key = `task:${task.id}`;
+    setDeletingKey(key);
     try {
       await createApiClient().deleteExtractedTask(token, task.id);
-      toast.success("待办已删除");
+      toast.success("待办已移至最近删除", "可在页面底部恢复。");
       await load();
     } catch (caught) {
       toast.error("删除失败", caught instanceof Error ? caught.message : t("loadFailed"));
     } finally {
-      setBusy(false);
+      setDeletingKey(null);
     }
   }
 
@@ -142,20 +152,99 @@ export default function TasksPage() {
     if (!token) return;
     const ok = await confirm({
       title: `删除日程“${event.title}”？`,
-      description: "删除后该日程将从列表中永久移除，不可恢复；已导出的 iCal 文件不受影响。",
+      description: "删除后可在页面底部“最近删除”中恢复；已导出的 iCal 文件不受影响。",
       confirmLabel: "删除",
       danger: true,
     });
     if (!ok) return;
-    setBusy(true);
+    const key = `event:${event.id}`;
+    setDeletingKey(key);
     try {
       await createApiClient().deleteExtractedEvent(token, event.id);
-      toast.success("日程已删除");
+      toast.success("日程已移至最近删除", "可在页面底部恢复。");
       await load();
     } catch (caught) {
       toast.error("删除失败", caught instanceof Error ? caught.message : t("loadFailed"));
     } finally {
-      setBusy(false);
+      setDeletingKey(null);
+    }
+  }
+
+  async function restoreTask(task: ExtractedTask) {
+    const token = getAccessToken();
+    if (!token) return;
+    const key = `restore-task:${task.id}`;
+    setDeletingKey(key);
+    try {
+      await createApiClient().restoreExtractedTask(token, task.id);
+      toast.success("待办已恢复");
+      await load();
+    } catch (caught) {
+      toast.error("恢复失败", caught instanceof Error ? caught.message : t("loadFailed"));
+    } finally {
+      setDeletingKey(null);
+    }
+  }
+
+  async function restoreEvent(event: ExtractedEvent) {
+    const token = getAccessToken();
+    if (!token) return;
+    const key = `restore-event:${event.id}`;
+    setDeletingKey(key);
+    try {
+      await createApiClient().restoreExtractedEvent(token, event.id);
+      toast.success("日程已恢复");
+      await load();
+    } catch (caught) {
+      toast.error("恢复失败", caught instanceof Error ? caught.message : t("loadFailed"));
+    } finally {
+      setDeletingKey(null);
+    }
+  }
+
+  async function purgeTask(task: ExtractedTask) {
+    const token = getAccessToken();
+    if (!token) return;
+    const ok = await confirm({
+      title: `永久删除待办“${task.title}”？`,
+      description: "永久删除后无法恢复，记录将从“最近删除”中移除。",
+      confirmLabel: "永久删除",
+      danger: true,
+    });
+    if (!ok) return;
+    const key = `purge-task:${task.id}`;
+    setDeletingKey(key);
+    try {
+      await createApiClient().purgeExtractedTask(token, task.id);
+      toast.success("待办已永久删除");
+      await load();
+    } catch (caught) {
+      toast.error("永久删除失败", caught instanceof Error ? caught.message : t("loadFailed"));
+    } finally {
+      setDeletingKey(null);
+    }
+  }
+
+  async function purgeEvent(event: ExtractedEvent) {
+    const token = getAccessToken();
+    if (!token) return;
+    const ok = await confirm({
+      title: `永久删除日程“${event.title}”？`,
+      description: "永久删除后无法恢复，记录将从“最近删除”中移除。",
+      confirmLabel: "永久删除",
+      danger: true,
+    });
+    if (!ok) return;
+    const key = `purge-event:${event.id}`;
+    setDeletingKey(key);
+    try {
+      await createApiClient().purgeExtractedEvent(token, event.id);
+      toast.success("日程已永久删除");
+      await load();
+    } catch (caught) {
+      toast.error("永久删除失败", caught instanceof Error ? caught.message : t("loadFailed"));
+    } finally {
+      setDeletingKey(null);
     }
   }
 
@@ -184,7 +273,7 @@ export default function TasksPage() {
       <PageHeader
         icon="check-square"
         title="待办与日程"
-        description="从邮件中提取的待办事项与会议日程，确认后可导出为 iCal 文件。"
+        description="自动从邮件中提取待办与日程及其时间，支持确认、删除、恢复与导出 iCal 文件。"
         actions={
           <>
             <Button variant="secondary" icon="refresh" loading={loading} onClick={() => void load()}>
@@ -242,7 +331,7 @@ export default function TasksPage() {
               <EmptyState
                 icon="check-square"
                 title="暂无待办事项"
-                description="可在邮件线程详情页点击“提取待办与日程”，AI 会从正文中识别行动项。"
+                description="可在邮件线程详情页点击“提取待办与日程”，系统会自动识别行动项并解析截止时间。"
               />
             ) : (
               tasks.map((task) => {
@@ -308,6 +397,7 @@ export default function TasksPage() {
                         variant="danger-soft"
                         icon="trash"
                         disabled={busy}
+                        loading={deletingKey === `task:${task.id}`}
                         onClick={() => void deleteTask(task)}
                       >
                         删除
@@ -422,6 +512,7 @@ export default function TasksPage() {
                         variant="danger-soft"
                         icon="trash"
                         disabled={busy}
+                        loading={deletingKey === `event:${event.id}`}
                         onClick={() => void deleteEvent(event)}
                       >
                         删除
@@ -434,6 +525,97 @@ export default function TasksPage() {
           </div>
         </Card>
       </div>
+
+      {deletedTasks.length > 0 || deletedEvents.length > 0 ? (
+        <Card className="mt-5 list-card">
+          <div className="card-header">
+            <h2 className="card-title">
+              <Icon name="trash" size={16} className="card-title-icon" />
+              最近删除
+            </h2>
+            <Badge>{deletedTasks.length + deletedEvents.length}</Badge>
+          </div>
+          <div className="card-body stack">
+            <p className="text-xs text-faint">
+              被删除的待办与日程会暂存在这里，可随时恢复到原列表；恢复后保留删除前的确认状态，也可选择永久删除。
+            </p>
+            {deletedTasks.map((task) => (
+              <div key={task.id} className="item-card">
+                <div className="item-title">
+                  <span className="grow">待办：{task.title}</span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon="rotate-ccw"
+                    disabled={busy}
+                    loading={deletingKey === `restore-task:${task.id}`}
+                    onClick={() => void restoreTask(task)}
+                  >
+                    恢复
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger-soft"
+                    icon="trash"
+                    disabled={busy}
+                    loading={deletingKey === `purge-task:${task.id}`}
+                    onClick={() => void purgeTask(task)}
+                  >
+                    永久删除
+                  </Button>
+                </div>
+                <div className="item-meta-row">
+                  <span className="chip">
+                    <Icon name="clock" size={12} />
+                    删除于：{formatDateTime(task.deleted_at ?? null)}
+                  </span>
+                  <span className="chip">
+                    <Icon name="check-square" size={12} />
+                    {statusMeta(task.status).label}
+                  </span>
+                </div>
+              </div>
+            ))}
+            {deletedEvents.map((event) => (
+              <div key={event.id} className="item-card">
+                <div className="item-title">
+                  <span className="grow">日程：{event.title}</span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon="rotate-ccw"
+                    disabled={busy}
+                    loading={deletingKey === `restore-event:${event.id}`}
+                    onClick={() => void restoreEvent(event)}
+                  >
+                    恢复
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger-soft"
+                    icon="trash"
+                    disabled={busy}
+                    loading={deletingKey === `purge-event:${event.id}`}
+                    onClick={() => void purgeEvent(event)}
+                  >
+                    永久删除
+                  </Button>
+                </div>
+                <div className="item-meta-row">
+                  <span className="chip">
+                    <Icon name="clock" size={12} />
+                    删除于：{formatDateTime(event.deleted_at ?? null)}
+                  </span>
+                  <span className="chip">
+                    <Icon name="calendar" size={12} />
+                    {statusMeta(event.status).label}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      ) : null}
     </main>
   );
 }

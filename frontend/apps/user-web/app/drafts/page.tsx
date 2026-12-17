@@ -232,7 +232,7 @@ export default function DraftsPage() {
       });
       setWarnings(result.warnings);
       if (result.outbox.status === "sent") {
-        toast.success("邮件已发送", "草稿已自动从草稿列表移除，发送记录保留在 Outbox。");
+        toast.success("邮件已发送", "草稿已自动删除，发送记录保留在 Outbox。");
         resetForm();
         await load();
       } else {
@@ -252,19 +252,22 @@ export default function DraftsPage() {
   async function retry(outboxId: string) {
     const token = getAccessToken();
     if (!token) return;
+    const retryDraftId = outbox.find((item) => item.id === outboxId)?.draft_id ?? null;
     setBusy(true);
     try {
       const item = await createApiClient().retryOutbox(token, outboxId);
       if (item.status === "sent") {
-        toast.success("邮件已发送", "草稿已自动从草稿列表移除。");
-        resetForm();
+        toast.success("邮件已发送", "草稿已自动删除，发送记录保留在 Outbox。");
+        if (selectedId !== null && selectedId === retryDraftId) {
+          resetForm();
+        }
         await load();
       } else {
         toast.info(
           `重试结果：${outboxStatusLabel(item.status)}`,
           item.last_error ?? undefined,
         );
-        await load(selectedId);
+        await load();
       }
     } catch (caught) {
       toast.error("重试失败", caught instanceof Error ? caught.message : t("loadFailed"));
@@ -340,7 +343,7 @@ export default function DraftsPage() {
             <EmptyState
               icon="pen"
               title="暂无草稿"
-              description="点击右上角“新建草稿”，或在邮件线程页用 AI 生成回复草稿；发送成功的草稿会自动从列表移除。"
+              description="点击右上角“新建草稿”，或在邮件线程页用 AI 生成回复草稿；发送成功的草稿会自动删除。"
             />
           ) : (
             <div className="draft-list">
@@ -547,7 +550,7 @@ export default function DraftsPage() {
             </div>
             <p className="text-xs text-faint">
               发送必须由用户点击“确认并发送”，提交后进入 Outbox 队列；外部域名收件人会在发送前给出提醒。
-              发送成功后草稿会自动从草稿列表移除，发送记录保留在 Outbox。
+              发送成功后草稿会被自动删除（不可恢复），发送记录保留在 Outbox；未发送草稿可手动删除。
             </p>
           </div>
         </Card>
@@ -595,7 +598,7 @@ export default function DraftsPage() {
                       {item.last_error || "—"}
                     </td>
                     <td style={{ textAlign: "right" }}>
-                      {["failed", "queued"].includes(item.status) ? (
+                      {["failed", "queued"].includes(item.status) && item.draft_id ? (
                         <Button
                           size="sm"
                           variant="secondary"

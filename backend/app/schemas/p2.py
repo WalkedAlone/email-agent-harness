@@ -61,7 +61,7 @@ class DraftSubmitRequest(BaseModel):
 
 class OutboxResponse(BaseModel):
     id: str
-    draft_id: str
+    draft_id: str | None = None
     account_id: str
     idempotency_key: str
     status: str
@@ -173,6 +173,7 @@ class ExtractedTaskResponse(BaseModel):
     source: str
     created_at: datetime
     updated_at: datetime
+    deleted_at: datetime | None = None
 
 
 class ExtractedEventResponse(BaseModel):
@@ -191,6 +192,7 @@ class ExtractedEventResponse(BaseModel):
     source: str
     created_at: datetime
     updated_at: datetime
+    deleted_at: datetime | None = None
 
 
 class ExtractionListResponse(BaseModel):

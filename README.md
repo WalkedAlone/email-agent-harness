@@ -4,9 +4,9 @@
 
 > 当前阶段：**P3 已完成**（数据保留与删除/恢复、法律保全预留与删除拦截、审计增强与导出、MFA/会话安全策略、Linux Docker 部署/备份/恢复/升级脚本、回归测试）。详细设计见 [`docs/enterprise-harness-design.md`](docs/enterprise-harness-design.md)（v1.1 设计定稿）。
 >
-> P2 已支持：草稿与确认发送/Outbox（发送成功后草稿自动从草稿列表移除，也支持手动删除未发送草稿）、基础规则、附件解析与本地 OCR 接入、待办/日程提取（自动解析邮件正文中的相对/绝对时间，支持用户自行删除待办与日程）、员工 BYOK、PII 脱敏、用量与配额报表。
+> P2 已支持：草稿与确认发送/Outbox（发送成功后草稿自动物理删除并保留 Outbox 记录，也支持手动删除未发送草稿）、基础规则、附件解析与本地 OCR 接入、待办/日程提取（自动解析邮件正文中的相对/绝对时间与时间段，支持软删除与恢复）、员工 BYOK、PII 脱敏、用量与配额报表。
 >
-> P1 已支持：Mock 演示邮箱、Gmail OAuth 只读接入与 Gmail 应用专用密码 IMAP/SMTP 预设、国内企业邮箱 IMAP 接入、QQ/163/126 私人邮箱预设与自定义 IMAP 接入、首次 90 天 + 增量同步、统一收件箱/线程视图、跨账号 BM25 搜索（含中文摘要）、AI 分诊/线程摘要/每日摘要/带引用搜索问答、DeepSeek/OpenAI 兼容模型网关、用量账本；前端员工端已提供邮箱账号、收件箱、线程详情、搜索问答和用量页面。
+> P1 已支持：Mock 演示邮箱、Gmail OAuth（同步+发信）与 Gmail 应用专用密码 IMAP/SMTP 预设、国内企业邮箱 IMAP 接入、QQ/163/126 私人邮箱预设与自定义 IMAP 接入、首次 90 天 + 增量同步、统一收件箱/线程视图、跨账号 BM25 搜索（含中文摘要）、AI 分诊/线程摘要/每日摘要/带引用搜索问答、DeepSeek/OpenAI 兼容模型网关、用量账本；前端员工端已提供邮箱账号、收件箱、线程详情、搜索问答和用量页面。
 >
 > 前端界面已升级为完整设计系统：明暗双主题、响应式侧边栏应用外壳、统一组件库（按钮/表单/卡片/徽标/表格/Toast/确认弹窗/骨架屏/空状态）与自绘图标集，覆盖员工端全部页面与管理控制台。
 
@@ -172,10 +172,10 @@ docker compose -f deploy/docker-compose.yml config
 
 ## P2 已实现能力（发送、规则、附件、抽取、BYOK 与用量）
 
-- 草稿与确认发送：AI 或模板生成回复/全部回复/转发/新邮件草稿，支持人工编辑；必须经用户点击确认才进入 `outbox`；发送前检查收件人、主题/正文、外部域名提醒和每日发送配额；Mock 与 IMAP/SMTP 发送，失败自动重试并保留错误；发送成功的草稿默认从草稿列表自动隐藏（仍可通过 `GET /api/v1/email/drafts?include_sent=true` 审计，发送记录保留在 Outbox），未发送草稿可在页面手动删除
+- 草稿与确认发送：AI 或模板生成回复/全部回复/转发/新邮件草稿，支持人工编辑；必须经用户点击确认才进入 `outbox`；发送前检查收件人、主题/正文、外部域名提醒和每日发送配额；Mock、IMAP/SMTP 与 Gmail OAuth 发送，失败自动重试并保留错误；发送成功后草稿记录被物理删除，Outbox 记录保留（`draft_id` 置空以保留发送历史）；排队/发送中的草稿不可删除，失败的草稿删除后 Outbox 失败记录仍保留供审计
 - 基础规则：条件（发件人/域名、主题、正文关键词、附件、分类）与动作（打标签、移动文件夹、生成草稿、站内通知）；支持 dry-run 预览、运行记录、管理员审批后生效；禁止发送/删除/转发类自动动作
 - 附件解析与 OCR：同步时保存附件内容，支持 TXT/CSV/MD/HTML/PDF/DOCX/XLSX/PPTX 文本抽取；图片走可配置的本地 OCR 服务（`HARNESS_OCR_SERVICE_URL`，提供可选 Tesseract 容器），限制 25MB、每封 20 个附件、单文档 100 页、每日 100 页 OCR 配额并做魔数/可执行文件扫描；提取文本进入 BM25 搜索
-- 待办与日程提取：从邮件正文（管理员允许时可含附件全文）提取任务、截止时间、会议、地点、参会人、会议链接；自动识别中英文相对/绝对时间表达（如“明天下午五点前”“5pm today”“下周三10:30”“2026-12-20 14:00”）并按 `HARNESS_LOCAL_TIMEZONE_OFFSET_MINUTES`（默认 UTC+8）解析为 UTC 时间，模型未返回时间时由确定性解析器补齐；生成候选，用户确认/忽略/自行删除，支持导出已确认项目为 iCal（VEVENT/VTODO）
+- 待办与日程提取：从邮件正文（管理员允许时可含附件全文）提取任务、截止时间、会议、地点、参会人、会议链接；自动识别中英文相对/绝对时间表达（如“明天下午五点前”“5pm today”“下周三10:30”“2026-12-20 14:00”）、时间段（如“明天10:00-11:30”“今天下午三点到五点”）、相对时长（如“in 2 hours”“两小时后”）及常见时区缩写（UTC/GMT/EST/EDT/PST/PDT 等），并按 `HARNESS_LOCAL_TIMEZONE_OFFSET_MINUTES`（默认 UTC+8）解析为 UTC 时间；仅出现时间且已过期时自动顺延到次日；模型返回无时区的时间按本地时区解释；模型未返回时间时由确定性解析器按条目文本补齐；支持确认/忽略/软删除、恢复与永久删除（页面“最近删除”），支持导出已确认项目为 iCal（VEVENT/VTODO）
 - 员工 BYOK 与模型策略：支持 DeepSeek/OpenAI/Gemini/Anthropic/自定义 OpenAI 兼容网关；个人 API Key 加密保存且不回显；员工选择公司默认模型或个人模型；管理员配置 BYOK 开关、提供方白名单、外部模型开关、附件全文发送与 PII 脱敏策略
 - 数据边界与配额：模型调用前支持邮箱、手机号、身份证、银行卡 PII 脱敏并记录审计；用户级/企业级月度 Token 配额（80% 提醒、100% 拒绝）、OCR 页数配额、发送配额；员工端用量报表与管理员企业用量报表
 
@@ -189,17 +189,17 @@ docker compose -f deploy/docker-compose.yml --profile ocr up -d ocr
 
 ### P2 新增主要接口
 
-- 草稿/发件：`POST/GET /api/v1/email/drafts`（`include_sent=true` 可查看已发送草稿）、`PATCH/DELETE /api/v1/email/drafts/{id}`、`POST /api/v1/email/drafts/{id}/submit`、`GET /api/v1/email/outbox`、`POST /api/v1/email/outbox/{id}/retry`
+- 草稿/发件：`POST/GET /api/v1/email/drafts`、`PATCH/DELETE /api/v1/email/drafts/{id}`（发送后草稿已物理删除；排队中返回 409）、`POST /api/v1/email/drafts/{id}/submit`、`GET /api/v1/email/outbox`、`POST /api/v1/email/outbox/{id}/retry`
 - 规则：`GET/POST /api/v1/rules`、`POST /api/v1/rules/{id}/preview`、`GET /api/v1/rules/{id}/runs`、管理员审批 `POST /api/v1/admin/rules/{id}/decision`
 - 附件：`POST /api/v1/email/attachments/{id}/extract`、`GET /api/v1/email/attachments/{id}/text`
-- 抽取：`POST /api/v1/email/messages/{id}/extract`、`GET /api/v1/extractions`、`PATCH/DELETE /api/v1/extractions/tasks|events/{id}`、`GET /api/v1/extractions/export.ics`
+- 抽取：`POST /api/v1/email/messages/{id}/extract`、`GET /api/v1/extractions`、`GET /api/v1/extractions/deleted`、`PATCH/DELETE /api/v1/extractions/tasks|events/{id}`、`POST /api/v1/extractions/tasks|events/{id}/restore`、`DELETE /api/v1/extractions/tasks|events/{id}/purge`、`GET /api/v1/extractions/export.ics`
 - 模型：`GET /api/v1/models`、`GET/POST/DELETE /api/v1/me/model-credentials`、`PATCH /api/v1/me/model-preferences`、管理员 `GET/PATCH /api/v1/admin/model-policy`
 - 用量：`GET /api/v1/usage/report`、管理员 `GET /api/v1/admin/usage-report`
 
 ## P1 已实现能力（邮箱接入与只读 AI）
 
-- 邮箱账号：单用户最多 5 个邮箱（可配置），Mock 演示邮箱 / Gmail OAuth 只读接入 / Gmail 应用专用密码（IMAP+SMTP）预设 / 阿里、腾讯、网易、飞书 IMAP 配置档案，以及 QQ、163、126 私人邮箱预设和自定义 IMAP 主机；私人邮箱使用授权码或应用专用密码，凭证加密存储且接口不回显
-  - **Gmail 方式一（OAuth，只读）**：在 `.env` 设置 `HARNESS_GMAIL_CLIENT_ID`、`HARNESS_GMAIL_CLIENT_SECRET`，在 Google Cloud Console 启用 Gmail API 并登记重定向 URI（默认 `http://localhost:3000/accounts/gmail/callback`，需与 `HARNESS_GMAIL_REDIRECT_URI` 一致），重启 backend 后在“邮箱账号 → Gmail（OAuth 只读）”点击连接；当前仅授予 `gmail.readonly`，可同步/搜索/AI 分析，不支持发信
+- 邮箱账号：单用户最多 5 个邮箱（可配置），Mock 演示邮箱 / Gmail OAuth（同步+发信） / Gmail 应用专用密码（IMAP+SMTP）预设 / 阿里、腾讯、网易、飞书 IMAP 配置档案，以及 QQ、163、126 私人邮箱预设和自定义 IMAP 主机；私人邮箱使用授权码或应用专用密码，凭证加密存储且接口不回显
+  - **Gmail 方式一（OAuth，支持同步与发信）**：在 `.env` 设置 `HARNESS_GMAIL_CLIENT_ID`、`HARNESS_GMAIL_CLIENT_SECRET`，在 Google Cloud Console 启用 Gmail API 并登记重定向 URI（默认 `http://localhost:3000/accounts/gmail/callback`，需与 `HARNESS_GMAIL_REDIRECT_URI` 一致），重启 backend 后在“邮箱账号 → Gmail（OAuth）”点击连接；默认申请 `HARNESS_GMAIL_SCOPES`（`gmail.readonly` + `gmail.send`），可同步/搜索/AI 分析并通过 Gmail API 发信；访问令牌过期时自动使用 refresh token 刷新并加密回写，refresh token 失效或权限不足时账号状态变为“需要重新授权”，账号页提供重新授权/补充发信权限入口
   - **Gmail 方式二（应用专用密码，可发信）**：在 Google 账号开启两步验证并生成应用专用密码，在“邮箱账号 → IMAP / SMTP 邮箱”选择“Gmail（应用专用密码）”预设（`imap.gmail.com:993` / `smtp.gmail.com:465`），无需 Google Cloud 项目即可使用
 - 同步：首次 90 天 + 游标增量同步、文件夹映射、`(account_id, provider_message_id)` 去重、线程重建、附件元数据、同步失败状态与审计
 - 统一收件箱：跨账号线程列表、按账号/未读/重要/附件/标签筛选、线程详情与附件列表

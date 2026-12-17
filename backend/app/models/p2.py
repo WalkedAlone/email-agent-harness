@@ -75,8 +75,8 @@ class OutboxItem(Base):
     account_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("email_accounts.id", ondelete="CASCADE"), nullable=False
     )
-    draft_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("email_drafts.id", ondelete="CASCADE"), nullable=False
+    draft_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("email_drafts.id", ondelete="SET NULL"), nullable=True
     )
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
@@ -176,6 +176,7 @@ class ExtractedTask(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
     )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class ExtractedEvent(Base):
@@ -204,6 +205,7 @@ class ExtractedEvent(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
     )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class ModelCredential(Base):

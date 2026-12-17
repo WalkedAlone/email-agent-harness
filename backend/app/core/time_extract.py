@@ -120,6 +120,59 @@ _AMPM_TIME_RE = re.compile(
 
 _RELATIVE_CN_OFFSETS = {"今天": 0, "今日": 0, "今晚": 0, "明天": 1, "明日": 1, "后天": 2, "大后天": 3}
 
+_TZ_OFFSETS = {
+    "UTC": 0,
+    "GMT": 0,
+    "EST": -300,
+    "EDT": -240,
+    "MST": -420,
+    "MDT": -360,
+    "PST": -480,
+    "PDT": -420,
+    "CET": 60,
+    "CEST": 120,
+    "BST": 60,
+    "JST": 540,
+    "KST": 540,
+    "AEST": 600,
+    "ACST": 570,
+    "AWST": 480,
+}
+_TZ_ABBR_RE = re.compile(
+    r"\s*(?:(UTC|GMT)(?:\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?)?|"
+    r"(EST|EDT|MST|MDT|PST|PDT|CET|CEST|BST|JST|KST|AEST|ACST|AWST))\b",
+    re.IGNORECASE,
+)
+_RELATIVE_DURATION_EN_RE = re.compile(
+    r"\b(?:in|after)\s+(\d{1,3})\s*(minutes?|mins?|hours?|hrs?|days?|weeks?)\b"
+    r"|\b(\d{1,3})\s*(minutes?|mins?|hours?|hrs?|days?|weeks?)\s+from\s+now\b",
+    re.IGNORECASE,
+)
+_RELATIVE_DURATION_CN_RE = re.compile(
+    r"(半|\d{1,3}|[一二两三四五六七八九十]{1,3})\s*(分钟|小时|钟头|天|周|星期)\s*(?:后|之后|以后)"
+)
+_RANGE_SEPARATOR_RE = re.compile(r"\s*(?:-|–|—|~|～|至|到|to|until|/)\s*", re.IGNORECASE)
+_DURATION_MINUTES = {
+    "minute": 1,
+    "minutes": 1,
+    "min": 1,
+    "mins": 1,
+    "hour": 60,
+    "hours": 60,
+    "hr": 60,
+    "hrs": 60,
+    "day": 1440,
+    "days": 1440,
+    "week": 10080,
+    "weeks": 10080,
+    "分钟": 1,
+    "小时": 60,
+    "钟头": 60,
+    "天": 1440,
+    "周": 10080,
+    "星期": 10080,
+}
+
 
 def _normalize(text: str) -> str:
     return (text or "").translate(_FULLWIDTH_TRANSLATION)
@@ -297,60 +350,100 @@ def _find_times(text: str) -> list[tuple[int, int, int, int]]:
     return candidates
 
 
-def _match_iso_datetime(text: str, local_tz: timezone) -> datetime | None:
-    for match in _ISO_DATETIME_RE.finditer(text):
-        try:
-            value = datetime(
-                int(match.group(1)),
-                int(match.group(2)),
-                int(match.group(3)),
-                int(match.group(4)),
-                int(match.group(5)),
-                int(match.group(6) or 0),
-                tzinfo=local_tz,
-            )
-        except ValueError:
-            continue
-        zone = match.group(7)
-        if zone:
-            if zone.upper() == "Z":
-                value = value.replace(tzinfo=UTC)
-            else:
-                sign = 1 if zone[0] == "+" else -1
-                digits = zone[1:].replace(":", "")
-                offset = timedelta(hours=int(digits[:2]), minutes=int(digits[2:4]))
-                value = value.replace(tzinfo=timezone(sign * offset))
-        return value.astimezone(UTC)
-    return None
+def _parse_iso_match(match: re.Match[str], local_tz: timezone) -> datetime | None:
+    try:
+        value = datetime(
+            int(match.group(1)),
+            int(match.group(2)),
+            int(match.group(3)),
+            int(match.group(4)),
+            int(match.group(5)),
+            int(match.group(6) or 0),
+            tzinfo=local_tz,
+        )
+    except ValueError:
+        return None
+    zone = match.group(7)
+    if zone:
+        if zone.upper() == "Z":
+            value = value.replace(tzinfo=UTC)
+        else:
+            sign = 1 if zone[0] == "+" else -1
+            digits = zone[1:].replace(":", "")
+            offset = timedelta(hours=int(digits[:2]), minutes=int(digits[2:4]))
+            value = value.replace(tzinfo=timezone(sign * offset))
+    return value.astimezone(UTC)
 
 
-def extract_datetime(
+def _timezone_after(text: str, end_pos: int) -> timezone | None:
+    match = _TZ_ABBR_RE.match(text, end_pos)
+    if match is None:
+        return None
+    if match.group(1):
+        minutes = 0
+        if match.group(2):
+            sign = 1 if match.group(2) == "+" else -1
+            minutes = sign * (int(match.group(3)) * 60 + int(match.group(4) or 0))
+        return timezone(timedelta(minutes=minutes))
+    abbr = (match.group(5) or "").upper()
+    offset = _TZ_OFFSETS.get(abbr)
+    return timezone(timedelta(minutes=offset)) if offset is not None else None
+
+
+def _match_relative_duration(text: str, anchor_local: datetime) -> datetime | None:
+    candidates: list[tuple[int, float]] = []
+    match = _RELATIVE_DURATION_EN_RE.search(text)
+    if match is not None:
+        amount_raw = match.group(1) or match.group(3)
+        unit_raw = match.group(2) or match.group(4) or ""
+        minutes = _DURATION_MINUTES.get(unit_raw.lower())
+        if amount_raw and minutes:
+            candidates.append((match.start(), int(amount_raw) * minutes))
+    match = _RELATIVE_DURATION_CN_RE.search(text)
+    if match is not None:
+        amount = 0.5 if match.group(1) == "半" else _cn_hour(match.group(1))
+        minutes = _DURATION_MINUTES.get(match.group(2))
+        if amount is not None and minutes:
+            candidates.append((match.start(), amount * minutes))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: item[0])
+    return (anchor_local + timedelta(minutes=candidates[0][1])).astimezone(UTC)
+
+
+def _resolve_datetime(
     text: str,
-    reference: datetime | None = None,
+    reference: datetime | None,
     *,
-    default_hour: int = 18,
-    default_minute: int = 0,
-    offset_minutes: int = 480,
-) -> datetime | None:
-    """Return the most likely absolute datetime mentioned in ``text`` (UTC).
-
-    ``reference`` is used as the anchor for relative expressions such as
-    "tomorrow", "tomorrow at 10:00", "by Friday" or "下周三下午五点". When a date
-    is found without a time the ``default_hour``/``default_minute`` are used.
-    """
-
+    default_hour: int,
+    default_minute: int,
+    offset_minutes: int,
+) -> tuple[datetime | None, datetime | None]:
     normalized = _normalize(text)
     if not normalized.strip():
-        return None
+        return None, None
     local_tz = timezone(timedelta(minutes=offset_minutes))
-    explicit = _match_iso_datetime(normalized, local_tz)
-    if explicit is not None:
-        return explicit
+
+    iso_matches = list(_ISO_DATETIME_RE.finditer(normalized))
+    if iso_matches:
+        first = _parse_iso_match(iso_matches[0], local_tz)
+        if first is not None:
+            if len(iso_matches) > 1:
+                between = normalized[iso_matches[0].end() : iso_matches[1].start()]
+                if _RANGE_SEPARATOR_RE.fullmatch(between):
+                    second = _parse_iso_match(iso_matches[1], local_tz)
+                    if second is not None and second > first:
+                        return first, second
+            return first, None
 
     anchor = reference or datetime.now(UTC)
     if anchor.tzinfo is None:
         anchor = anchor.replace(tzinfo=UTC)
     anchor_local = anchor.astimezone(local_tz)
+
+    relative = _match_relative_duration(normalized, anchor_local)
+    if relative is not None:
+        return relative, None
 
     date_candidates = _find_dates(normalized, anchor_local.date())
     time_candidates = _find_times(normalized)
@@ -370,24 +463,98 @@ def extract_datetime(
         chosen_date = date_candidates[0][0]
         chosen_span = (date_candidates[0][1], date_candidates[0][2])
 
-    chosen_time: tuple[int, int] | None = None
+    chosen_time_idx: int | None = None
     if time_candidates:
         if chosen_span is not None:
-            for hour, minute, time_start, _time_end in time_candidates:
+            for idx, (_hour, _minute, time_start, _time_end) in enumerate(time_candidates):
                 if time_start >= chosen_span[1] - 1 and time_start - chosen_span[1] <= 45:
-                    chosen_time = (hour, minute)
+                    chosen_time_idx = idx
                     break
-        if chosen_time is None:
-            chosen_time = (time_candidates[0][0], time_candidates[0][1])
+        if chosen_time_idx is None:
+            chosen_time_idx = 0
 
-    if chosen_date is None and chosen_time is None:
-        return None
+    if chosen_date is None and chosen_time_idx is None:
+        return None, None
+    implicit_date = chosen_date is None
     if chosen_date is None:
         chosen_date = anchor_local.date()
-    if chosen_time is None:
-        chosen_time = (default_hour, default_minute)
 
-    local_value = datetime.combine(
-        chosen_date, time(chosen_time[0], chosen_time[1]), tzinfo=local_tz
+    if chosen_time_idx is None:
+        hour, minute = default_hour, default_minute
+        time_end = 0
+        start_tz = local_tz
+    else:
+        hour, minute, _time_start, time_end = time_candidates[chosen_time_idx]
+        start_tz = _timezone_after(normalized, time_end) or local_tz
+
+    local_start = datetime.combine(chosen_date, time(hour, minute), tzinfo=start_tz)
+    if implicit_date and chosen_time_idx is not None and local_start < anchor_local:
+        chosen_date = chosen_date + timedelta(days=1)
+        local_start = datetime.combine(chosen_date, time(hour, minute), tzinfo=start_tz)
+
+    end_value: datetime | None = None
+    if chosen_time_idx is not None:
+        for idx in range(chosen_time_idx + 1, len(time_candidates)):
+            end_hour, end_minute, end_start, end_time_end = time_candidates[idx]
+            between = normalized[time_end:end_start]
+            if _RANGE_SEPARATOR_RE.fullmatch(between):
+                end_tz = _timezone_after(normalized, end_time_end) or start_tz
+                local_end = datetime.combine(
+                    chosen_date, time(end_hour, end_minute), tzinfo=end_tz
+                )
+                if local_end <= local_start:
+                    if end_hour < 12:
+                        shifted = local_end + timedelta(hours=12)
+                        local_end = (
+                            shifted if shifted > local_start else local_end + timedelta(days=1)
+                        )
+                    else:
+                        local_end = local_end + timedelta(days=1)
+                end_value = local_end.astimezone(UTC)
+                break
+
+    return local_start.astimezone(UTC), end_value
+
+
+def extract_datetime(
+    text: str,
+    reference: datetime | None = None,
+    *,
+    default_hour: int = 18,
+    default_minute: int = 0,
+    offset_minutes: int = 480,
+) -> datetime | None:
+    """Return the most likely absolute datetime mentioned in ``text`` (UTC).
+
+    ``reference`` is used as the anchor for relative expressions such as
+    "tomorrow", "tomorrow at 10:00", "by Friday" or "下周三下午五点". When a date
+    is found without a time the ``default_hour``/``default_minute`` are used.
+    """
+
+    start, _end = _resolve_datetime(
+        text,
+        reference,
+        default_hour=default_hour,
+        default_minute=default_minute,
+        offset_minutes=offset_minutes,
     )
-    return local_value.astimezone(UTC)
+    return start
+
+
+def extract_datetime_range(
+    text: str,
+    reference: datetime | None = None,
+    *,
+    default_hour: int = 18,
+    default_minute: int = 0,
+    offset_minutes: int = 480,
+) -> tuple[datetime | None, datetime | None]:
+    """Return ``(start, end)`` for the primary date/time (or time range) in ``text``."""
+
+    return _resolve_datetime(
+        text,
+        reference,
+        default_hour=default_hour,
+        default_minute=default_minute,
+        offset_minutes=offset_minutes,
+    )

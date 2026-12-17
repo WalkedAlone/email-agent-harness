@@ -109,7 +109,7 @@ PROVIDER_META: dict[str, dict[str, Any]] = {
     "gmail": {
         "display_name": "Gmail",
         "auth_type": "oauth2",
-        "capabilities": {"sync": True, "send": False, "search": True},
+        "capabilities": {"sync": True, "send": True, "search": True},
     },
     "imap": {
         "display_name": "IMAP / SMTP 邮箱（企业 / 私人）",

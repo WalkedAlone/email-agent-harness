@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -14,7 +14,7 @@ from app.core.config import get_settings
 from app.core.exceptions import AppError, NotFoundError
 from app.core.text import clean_text
 from app.core.time import ensure_utc, utc_now
-from app.core.time_extract import extract_datetime
+from app.core.time_extract import extract_datetime, extract_datetime_range
 from app.models.email import Attachment, EmailMessage
 from app.models.p2 import ExtractedEvent, ExtractedTask
 from app.models.user import User
@@ -45,6 +45,7 @@ def serialize_task(task: ExtractedTask) -> dict[str, Any]:
         "source": task.source,
         "created_at": task.created_at,
         "updated_at": task.updated_at,
+        "deleted_at": task.deleted_at,
     }
 
 
@@ -65,19 +66,26 @@ def serialize_event(event: ExtractedEvent) -> dict[str, Any]:
         "source": event.source,
         "created_at": event.created_at,
         "updated_at": event.updated_at,
+        "deleted_at": event.deleted_at,
     }
 
 
-def _parse_datetime(value: Any) -> datetime | None:
+def _parse_datetime(value: Any, offset_minutes: int = 480) -> datetime | None:
     if not value:
         return None
+    local_tz = timezone(timedelta(minutes=offset_minutes))
     if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=local_tz)
         return ensure_utc(value)
     try:
         text = str(value).strip().replace("Z", "+00:00")
-        return ensure_utc(datetime.fromisoformat(text))
+        parsed = datetime.fromisoformat(text)
     except ValueError:
         return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=local_tz)
+    return ensure_utc(parsed)
 
 
 def _parse_json_response(text: str) -> dict[str, Any]:
@@ -98,13 +106,15 @@ def _parse_json_response(text: str) -> dict[str, Any]:
     return data
 
 
-def _heuristic_extraction(message: EmailMessage) -> dict[str, Any]:
-    text = f"{message.subject or ''}\n{message.body_text or ''}"
+def _heuristic_extraction(message: EmailMessage, *, extra_text: str = "") -> dict[str, Any]:
+    text = f"{message.subject or ''}\n{message.body_text or ''}\n{extra_text}"
     lowered = text.lower()
     reference = ensure_utc(message.sent_at) if message.sent_at else utc_now()
     offset = get_settings().local_timezone_offset_minutes
     due_hint = extract_datetime(text, reference, default_hour=18, offset_minutes=offset)
-    start_hint = extract_datetime(text, reference, default_hour=9, offset_minutes=offset)
+    start_hint, end_hint = extract_datetime_range(
+        text, reference, default_hour=9, offset_minutes=offset
+    )
     tasks: list[dict[str, Any]] = []
     events: list[dict[str, Any]] = []
     if any(word in lowered for word in ["please", "approve", "confirm", "todo", "action", "需要", "请", "审批", "确认", "截止"]):
@@ -118,12 +128,13 @@ def _heuristic_extraction(message: EmailMessage) -> dict[str, Any]:
             }
         )
     if any(word in lowered for word in ["meeting", "call", "interview", "会议", "面试", "面谈"]):
+        event_end = end_hint or (start_hint + timedelta(hours=1) if start_hint else None)
         events.append(
             {
                 "title": f"会议：{message.subject or '邮件会议'}",
                 "description": " ".join(clean_text(message.body_text).split())[:300],
                 "start_at": start_hint.isoformat() if start_hint else None,
-                "end_at": (start_hint + timedelta(hours=1)).isoformat() if start_hint else None,
+                "end_at": event_end.isoformat() if event_end else None,
                 "location": None,
                 "attendees": [],
                 "meeting_url": None,
@@ -180,27 +191,47 @@ def extract_message(db: Session, user: User, message_id: str) -> dict[str, Any]:
     )
     data = _parse_json_response(result.text)
     if not data.get("tasks") and not data.get("events"):
-        data = _heuristic_extraction(message)
+        data = _heuristic_extraction(message, extra_text=attachment_context)
     else:
         # Deterministically fill missing timestamps (models often omit relative
         # dates or return null when unsure).
         text_for_time = f"{message.subject or ''}\n{body}"
+        if attachment_context:
+            text_for_time = f"{text_for_time}\n{attachment_context}"
         fallback_due = extract_datetime(
             text_for_time, reference, default_hour=18, offset_minutes=offset
         )
-        fallback_start = extract_datetime(
+        fallback_start, fallback_end = extract_datetime_range(
             text_for_time, reference, default_hour=9, offset_minutes=offset
         )
         for item in data.get("tasks") or []:
-            if isinstance(item, dict) and not item.get("due_at") and fallback_due:
-                item["due_at"] = fallback_due.isoformat()
+            if not isinstance(item, dict) or item.get("due_at"):
+                continue
+            item_text = f"{item.get('title') or ''}\n{item.get('description') or ''}"
+            item_due = extract_datetime(
+                item_text, reference, default_hour=18, offset_minutes=offset
+            )
+            chosen_due = item_due or fallback_due
+            if chosen_due:
+                item["due_at"] = chosen_due.isoformat()
         for item in data.get("events") or []:
             if not isinstance(item, dict):
                 continue
-            if not item.get("start_at") and fallback_start:
-                item["start_at"] = fallback_start.isoformat()
+            if not item.get("start_at"):
+                item_text = f"{item.get('title') or ''}\n{item.get('description') or ''}"
+                item_start, item_end = extract_datetime_range(
+                    item_text, reference, default_hour=9, offset_minutes=offset
+                )
+                if item_start:
+                    item["start_at"] = item_start.isoformat()
+                    if item_end and not item.get("end_at"):
+                        item["end_at"] = item_end.isoformat()
+                elif fallback_start:
+                    item["start_at"] = fallback_start.isoformat()
+                    if fallback_end and not item.get("end_at"):
+                        item["end_at"] = fallback_end.isoformat()
             if item.get("start_at") and not item.get("end_at"):
-                parsed_start = _parse_datetime(item["start_at"])
+                parsed_start = _parse_datetime(item["start_at"], offset)
                 if parsed_start is not None:
                     item["end_at"] = (parsed_start + timedelta(hours=1)).isoformat()
     for model in (ExtractedTask, ExtractedEvent):
@@ -209,6 +240,7 @@ def extract_message(db: Session, user: User, message_id: str) -> dict[str, Any]:
                 model.user_id == user.id,
                 model.message_id == message.id,
                 model.status == "candidate",
+                model.deleted_at.is_(None),
             )
         ).all()
         for item in stale:
@@ -228,7 +260,7 @@ def extract_message(db: Session, user: User, message_id: str) -> dict[str, Any]:
             title=title[:500],
             description=str(item.get("description") or "")[:4000],
             assignee=str(item["assignee"])[:255] if item.get("assignee") else None,
-            due_at=_parse_datetime(item.get("due_at")),
+            due_at=_parse_datetime(item.get("due_at"), offset),
             confidence=float(item.get("confidence") or 0.5),
             status="candidate",
             source="model",
@@ -249,8 +281,8 @@ def extract_message(db: Session, user: User, message_id: str) -> dict[str, Any]:
             message_id=message.id,
             title=title[:500],
             description=str(item.get("description") or "")[:4000],
-            start_at=_parse_datetime(item.get("start_at")),
-            end_at=_parse_datetime(item.get("end_at")),
+            start_at=_parse_datetime(item.get("start_at"), offset),
+            end_at=_parse_datetime(item.get("end_at"), offset),
             location=str(item["location"])[:500] if item.get("location") else None,
             attendees=attendees,
             meeting_url=str(item["meeting_url"])[:1000] if item.get("meeting_url") else None,
@@ -275,8 +307,12 @@ def extract_message(db: Session, user: User, message_id: str) -> dict[str, Any]:
 def list_extractions(
     db: Session, user: User, *, status: str | None = None, limit: int = 100
 ) -> dict[str, list[ExtractedTask] | list[ExtractedEvent]]:
-    task_stmt = select(ExtractedTask).where(ExtractedTask.user_id == user.id)
-    event_stmt = select(ExtractedEvent).where(ExtractedEvent.user_id == user.id)
+    task_stmt = select(ExtractedTask).where(
+        ExtractedTask.user_id == user.id, ExtractedTask.deleted_at.is_(None)
+    )
+    event_stmt = select(ExtractedEvent).where(
+        ExtractedEvent.user_id == user.id, ExtractedEvent.deleted_at.is_(None)
+    )
     if status:
         task_stmt = task_stmt.where(ExtractedTask.status == status)
         event_stmt = event_stmt.where(ExtractedEvent.status == status)
@@ -289,16 +325,56 @@ def list_extractions(
     return {"tasks": tasks, "events": events}
 
 
-def get_task_owned(db: Session, user: User, task_id: str) -> ExtractedTask:
+def list_deleted_extractions(
+    db: Session, user: User, *, limit: int = 100
+) -> dict[str, list[ExtractedTask] | list[ExtractedEvent]]:
+    tasks = list(
+        db.scalars(
+            select(ExtractedTask)
+            .where(
+                ExtractedTask.user_id == user.id,
+                ExtractedTask.deleted_at.is_not(None),
+            )
+            .order_by(ExtractedTask.deleted_at.desc())
+            .limit(limit)
+        ).all()
+    )
+    events = list(
+        db.scalars(
+            select(ExtractedEvent)
+            .where(
+                ExtractedEvent.user_id == user.id,
+                ExtractedEvent.deleted_at.is_not(None),
+            )
+            .order_by(ExtractedEvent.deleted_at.desc())
+            .limit(limit)
+        ).all()
+    )
+    return {"tasks": tasks, "events": events}
+
+
+def get_task_owned(
+    db: Session, user: User, task_id: str, *, include_deleted: bool = False
+) -> ExtractedTask:
     task = db.get(ExtractedTask, task_id)
-    if task is None or task.user_id != user.id:
+    if (
+        task is None
+        or task.user_id != user.id
+        or (not include_deleted and task.deleted_at is not None)
+    ):
         raise NotFoundError("Extracted task not found.", code="extracted_task_not_found")
     return task
 
 
-def get_event_owned(db: Session, user: User, event_id: str) -> ExtractedEvent:
+def get_event_owned(
+    db: Session, user: User, event_id: str, *, include_deleted: bool = False
+) -> ExtractedEvent:
     event = db.get(ExtractedEvent, event_id)
-    if event is None or event.user_id != user.id:
+    if (
+        event is None
+        or event.user_id != user.id
+        or (not include_deleted and event.deleted_at is not None)
+    ):
         raise NotFoundError("Extracted event not found.", code="extracted_event_not_found")
     return event
 
@@ -351,7 +427,7 @@ def update_event(db: Session, user: User, event_id: str, payload: Any) -> Extrac
 def delete_task(db: Session, user: User, task_id: str) -> None:
     task = get_task_owned(db, user, task_id)
     title = task.title
-    db.delete(task)
+    task.deleted_at = utc_now()
     record_audit(
         db,
         "email.extracted_task_deleted",
@@ -366,10 +442,84 @@ def delete_task(db: Session, user: User, task_id: str) -> None:
 def delete_event(db: Session, user: User, event_id: str) -> None:
     event = get_event_owned(db, user, event_id)
     title = event.title
-    db.delete(event)
+    event.deleted_at = utc_now()
     record_audit(
         db,
         "email.extracted_event_deleted",
+        actor=user,
+        resource_type="extracted_event",
+        resource_id=event_id,
+        details={"title": title[:200]},
+    )
+    db.commit()
+
+
+def restore_task(db: Session, user: User, task_id: str) -> ExtractedTask:
+    task = get_task_owned(db, user, task_id, include_deleted=True)
+    if task.deleted_at is not None:
+        task.deleted_at = None
+        record_audit(
+            db,
+            "email.extracted_task_restored",
+            actor=user,
+            resource_type="extracted_task",
+            resource_id=task_id,
+            details={"title": task.title[:200]},
+        )
+        db.commit()
+    return task
+
+
+def restore_event(db: Session, user: User, event_id: str) -> ExtractedEvent:
+    event = get_event_owned(db, user, event_id, include_deleted=True)
+    if event.deleted_at is not None:
+        event.deleted_at = None
+        record_audit(
+            db,
+            "email.extracted_event_restored",
+            actor=user,
+            resource_type="extracted_event",
+            resource_id=event_id,
+            details={"title": event.title[:200]},
+        )
+        db.commit()
+    return event
+
+
+def purge_task(db: Session, user: User, task_id: str) -> None:
+    task = get_task_owned(db, user, task_id, include_deleted=True)
+    if task.deleted_at is None:
+        raise AppError(
+            "extracted_task_not_deleted",
+            "Only tasks in recently deleted can be permanently removed.",
+            status_code=400,
+        )
+    title = task.title
+    db.delete(task)
+    record_audit(
+        db,
+        "email.extracted_task_purged",
+        actor=user,
+        resource_type="extracted_task",
+        resource_id=task_id,
+        details={"title": title[:200]},
+    )
+    db.commit()
+
+
+def purge_event(db: Session, user: User, event_id: str) -> None:
+    event = get_event_owned(db, user, event_id, include_deleted=True)
+    if event.deleted_at is None:
+        raise AppError(
+            "extracted_event_not_deleted",
+            "Only events in recently deleted can be permanently removed.",
+            status_code=400,
+        )
+    title = event.title
+    db.delete(event)
+    record_audit(
+        db,
+        "email.extracted_event_purged",
         actor=user,
         resource_type="extracted_event",
         resource_id=event_id,
@@ -397,6 +547,7 @@ def export_ical(db: Session, user: User, *, status: str = "confirmed") -> str:
             select(ExtractedEvent).where(
                 ExtractedEvent.user_id == user.id,
                 ExtractedEvent.status == status,
+                ExtractedEvent.deleted_at.is_(None),
             )
         ).all()
     )
@@ -405,6 +556,7 @@ def export_ical(db: Session, user: User, *, status: str = "confirmed") -> str:
             select(ExtractedTask).where(
                 ExtractedTask.user_id == user.id,
                 ExtractedTask.status == status,
+                ExtractedTask.deleted_at.is_(None),
             )
         ).all()
     )

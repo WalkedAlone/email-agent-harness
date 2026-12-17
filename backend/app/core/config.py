@@ -108,7 +108,7 @@ class Settings(BaseSettings):
     gmail_client_id: str | None = None
     gmail_client_secret: str | None = None
     gmail_redirect_uri: str = "http://localhost:3000/accounts/gmail/callback"
-    gmail_scopes: str = "https://www.googleapis.com/auth/gmail.readonly"
+    gmail_scopes: str = "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send"
 
     @property
     def is_production(self) -> bool:

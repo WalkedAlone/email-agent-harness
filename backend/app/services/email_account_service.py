@@ -8,12 +8,13 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.connectors.email.base import AccountContext, ConnectorError
-from app.connectors.email.factory import encrypt_credentials
+from app.connectors.email.factory import decrypt_credentials, encrypt_credentials
 from app.connectors.email.imap import ImapConnector
 from app.connectors.email.mock import MockEmailConnector
 from app.connectors.email.profiles import PROVIDER_META, resolve_imap_config
 from app.core.config import get_settings
 from app.core.exceptions import AppError, ConflictError, NotFoundError
+from app.core.time import utc_now
 from app.models.email import EmailAccount
 from app.models.user import User
 from app.schemas.email import EmailAccountCreateRequest, EmailAccountUpdateRequest
@@ -216,6 +217,23 @@ def create_account(
     return account
 
 
+def _prepare_gmail_tokens(
+    tokens: dict[str, Any], existing_credentials: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    prepared = dict(tokens or {})
+    if existing_credentials:
+        for key in ("access_token", "refresh_token", "scope"):
+            if not prepared.get(key) and existing_credentials.get(key):
+                prepared[key] = existing_credentials[key]
+    if prepared.get("access_token") and not prepared.get("expires_at"):
+        try:
+            expires_in = int(prepared.get("expires_in") or 3600)
+        except (TypeError, ValueError):
+            expires_in = 3600
+        prepared["expires_at"] = int(utc_now().timestamp()) + max(60, expires_in)
+    return prepared
+
+
 def upsert_gmail_account(
     db: Session,
     user: User,
@@ -225,6 +243,8 @@ def upsert_gmail_account(
     scopes: list[str] | None = None,
     ip_address: str | None = None,
 ) -> EmailAccount:
+    from app.connectors.email.gmail import GmailConnector
+
     settings = get_settings()
     accounts = list_accounts(db, user)
     normalized = email_address.strip().lower()
@@ -233,8 +253,10 @@ def upsert_gmail_account(
         None,
     )
     if existing is not None:
-        existing.credentials_encrypted = encrypt_credentials(tokens)
+        stored_tokens = _prepare_gmail_tokens(tokens, decrypt_credentials(existing))
+        existing.credentials_encrypted = encrypt_credentials(stored_tokens)
         existing.scopes = scopes or existing.scopes or []
+        existing.capabilities = dict(GmailConnector().capabilities())
         existing.status = "connected"
         existing.sync_error = None
         record_audit(
@@ -254,8 +276,8 @@ def upsert_gmail_account(
             f"Each user can bind at most {settings.max_mailboxes_per_user} mailboxes.",
             status_code=400,
         )
-    from app.connectors.email.gmail import GmailConnector
 
+    stored_tokens = _prepare_gmail_tokens(tokens)
     account = EmailAccount(
         user_id=user.id,
         provider="gmail",
@@ -264,7 +286,7 @@ def upsert_gmail_account(
         display_name=normalized,
         color="#d93025",
         auth_type="oauth2",
-        credentials_encrypted=encrypt_credentials(tokens),
+        credentials_encrypted=encrypt_credentials(stored_tokens),
         provider_config={},
         scopes=scopes or [],
         capabilities=dict(GmailConnector().capabilities()),

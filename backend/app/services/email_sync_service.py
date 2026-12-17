@@ -16,7 +16,7 @@ from app.connectors.email.base import (
     FolderInfo,
     RawMessage,
 )
-from app.connectors.email.factory import account_context, build_connector
+from app.connectors.email.factory import account_context, build_connector, encrypt_credentials
 from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.core.time import ensure_utc, utc_now
@@ -228,6 +228,7 @@ def sync_account(
         raise AppError("sync_disabled", "Sync is disabled for this mailbox.", status_code=400)
     connector = build_connector(account)
     context = account_context(account)
+    original_credentials = dict(context.credentials)
     effective_limit = limit or settings.sync_page_limit
     effective_since_days = since_days or settings.initial_sync_days
 
@@ -310,6 +311,8 @@ def sync_account(
                 or 0
             )
         now = utc_now()
+        if context.credentials != original_credentials:
+            account.credentials_encrypted = encrypt_credentials(context.credentials)
         account.last_sync_at = now
         account.status = "connected"
         account.sync_error = None
@@ -330,6 +333,8 @@ def sync_account(
             "last_sync_at": account.last_sync_at,
         }
     except ConnectorError as exc:
+        if context.credentials != original_credentials:
+            account.credentials_encrypted = encrypt_credentials(context.credentials)
         if current_cursor is not None:
             current_cursor.status = "error"
             current_cursor.error = str(exc)[:1000]

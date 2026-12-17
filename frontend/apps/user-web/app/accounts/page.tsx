@@ -28,6 +28,18 @@ function providerLabel(provider: string): string {
   return provider;
 }
 
+function gmailNeedsReauth(account: EmailAccount): boolean {
+  if (account.provider !== "gmail") return false;
+  if (account.status === "needs_reauth") return true;
+  const scopes = account.scopes ?? [];
+  return !scopes.some(
+    (scope) =>
+      scope === "https://www.googleapis.com/auth/gmail.send" ||
+      scope === "https://www.googleapis.com/auth/gmail.modify" ||
+      scope === "https://mail.google.com/",
+  );
+}
+
 function statusMeta(status: string): {
   tone: "success" | "danger" | "warning" | "neutral";
   label: string;
@@ -40,6 +52,8 @@ function statusMeta(status: string): {
       return { tone: "danger", label: "同步异常" };
     case "syncing":
       return { tone: "warning", label: "同步中" };
+    case "needs_reauth":
+      return { tone: "warning", label: "需要重新授权" };
     case "disabled":
       return { tone: "neutral", label: "已停用" };
     default:
@@ -367,6 +381,17 @@ export default function AccountsPage() {
                       设为默认发件
                     </Button>
                   ) : null}
+                  {gmailNeedsReauth(account) ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon="shield"
+                      loading={busyId === "gmail"}
+                      onClick={() => void startGmailOAuth()}
+                    >
+                      {account.status === "needs_reauth" ? "重新授权" : "补充发信权限"}
+                    </Button>
+                  ) : null}
                   <span className="grow" />
                   <Button
                     size="sm"
@@ -406,7 +431,7 @@ export default function AccountsPage() {
               onClick={() => setTab("gmail")}
             >
               <Icon name="globe" size={15} />
-              Gmail（OAuth 只读）
+              Gmail（OAuth）
             </button>
             <button
               type="button"
@@ -533,10 +558,10 @@ export default function AccountsPage() {
             </>
           ) : tab === "gmail" ? (
             <>
-              <Callout tone="info" title="Google OAuth 授权（当前只读）">
-                授权后系统通过 Gmail API 同步邮件、参与搜索与 AI 分析。当前阶段 Gmail OAuth
-                仅支持读取，不支持通过 Gmail 发信；如需通过 Gmail 发信，可使用“IMAP / SMTP
-                邮箱”中的 Gmail 应用专用密码预设。
+              <Callout tone="info" title="Google OAuth 授权（同步与发信）">
+                授权后系统通过 Gmail API 同步邮件、参与搜索与 AI 分析，并可在草稿页选择该账号发信
+                （gmail.readonly + gmail.send）。也可使用“IMAP / SMTP 邮箱”中的 Gmail
+                应用专用密码预设。
               </Callout>
               {gmailConfigured ? (
                 <div className="stack mt-4" style={{ maxWidth: 680 }}>

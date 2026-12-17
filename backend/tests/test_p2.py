@@ -119,39 +119,97 @@ def test_p2_draft_generation_confirmed_send_and_outbox(client, db_session):
     assert body["draft"]["status"] == "sent"
     assert body["outbox"]["status"] == "sent"
     assert body["outbox"]["provider_message_id"]
+    assert body["outbox"]["draft_id"] is None
     outbox_id = body["outbox"]["id"]
 
+    # Sent drafts are physically deleted; outbox history remains for audit.
+    assert client.get(f"/api/v1/email/drafts/{draft_id}", headers=headers).status_code == 404
     duplicate = client.post(
         f"/api/v1/email/drafts/{draft_id}/submit",
         headers=headers,
         json={"confirm_warnings": True},
     )
-    assert duplicate.status_code == 200
-    assert duplicate.json()["outbox"]["id"] == outbox_id
-
-    outbox = client.get("/api/v1/email/outbox", headers=headers)
-    assert outbox.status_code == 200
-    assert any(item["id"] == outbox_id for item in outbox.json())
-
-    # Sent drafts disappear from the default drafts list automatically, while
-    # remaining available for audit through include_sent=true.
+    assert duplicate.status_code == 404
     visible = client.get("/api/v1/email/drafts", headers=headers)
     assert visible.status_code == 200
     assert all(item["id"] != draft_id for item in visible.json())
-    sent_only = client.get(
-        "/api/v1/email/drafts", headers=headers, params={"include_sent": True}
-    )
-    assert sent_only.status_code == 200
-    assert any(
-        item["id"] == draft_id and item["status"] == "sent" for item in sent_only.json()
-    )
-    # Sent drafts are immutable history and cannot be deleted.
-    assert client.delete(f"/api/v1/email/drafts/{draft_id}", headers=headers).status_code == 400
+    assert client.delete(f"/api/v1/email/drafts/{draft_id}", headers=headers).status_code == 404
+
+    outbox = client.get("/api/v1/email/outbox", headers=headers)
+    assert outbox.status_code == 200
+    sent_item = next(item for item in outbox.json() if item["id"] == outbox_id)
+    assert sent_item["status"] == "sent"
+    assert sent_item["draft_id"] is None
 
     # Outbox processing endpoint is idempotent for already sent items.
     processed = client.post("/api/v1/email/outbox/process", headers=headers)
     assert processed.status_code == 200
     assert processed.json()["processed"] >= 0
+
+
+def test_p2_queued_draft_delete_blocked_and_failed_history_kept(
+    client, db_session, monkeypatch
+):
+    from app.connectors.email.base import TransientError
+    from app.services import email_draft_service as draft_service
+
+    headers = _employee_headers(
+        client, db_session, email="p2queue@example.com", username="p2queue"
+    )
+    account = _bind_and_sync(client, headers)
+    created = client.post(
+        "/api/v1/email/drafts",
+        headers=headers,
+        json={
+            "account_id": account["id"],
+            "mode": "new",
+            "to": ["client@example.com"],
+            "subject": "Queued draft",
+            "body_text": "Will fail temporarily.",
+            "generate_with_ai": False,
+        },
+    )
+    assert created.status_code == 201, created.text
+    draft_id = created.json()["id"]
+
+    class FailingConnector:
+        def capabilities(self):
+            return {"send": True}
+
+        def send(self, context, message):
+            raise TransientError("temporary SMTP outage")
+
+    monkeypatch.setattr(draft_service, "build_connector", lambda _account: FailingConnector())
+    first = client.post(
+        f"/api/v1/email/drafts/{draft_id}/submit",
+        headers=headers,
+        json={"confirm_warnings": True},
+    )
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert first_body["outbox"]["status"] == "queued"
+    assert first_body["draft"]["status"] == "submitted"
+    outbox_id = first_body["outbox"]["id"]
+
+    blocked = client.delete(f"/api/v1/email/drafts/{draft_id}", headers=headers)
+    assert blocked.status_code == 409
+
+    retry1 = client.post(f"/api/v1/email/outbox/{outbox_id}/retry", headers=headers)
+    assert retry1.status_code == 200, retry1.text
+    assert retry1.json()["status"] == "queued"
+    retry2 = client.post(f"/api/v1/email/outbox/{outbox_id}/retry", headers=headers)
+    assert retry2.status_code == 200, retry2.text
+    assert retry2.json()["status"] == "failed"
+
+    deleted = client.delete(f"/api/v1/email/drafts/{draft_id}", headers=headers)
+    assert deleted.status_code == 200, deleted.text
+    assert client.get(f"/api/v1/email/drafts/{draft_id}", headers=headers).status_code == 404
+    outbox = client.get("/api/v1/email/outbox", headers=headers)
+    item = next(item for item in outbox.json() if item["id"] == outbox_id)
+    assert item["status"] == "failed"
+    assert item["draft_id"] is None
+    assert ("temporary SMTP outage" in (item["last_error"] or ""))
+    assert client.post(f"/api/v1/email/outbox/{outbox_id}/retry", headers=headers).status_code == 400
 
 
 def test_p2_draft_manual_delete_owned_only(client, db_session):
@@ -434,6 +492,83 @@ def test_p2_task_event_extraction_confirm_and_ical(client, db_session):
     assert all(item["id"] != event["id"] for item in remaining.json()["events"])
     assert client.delete(f"/api/v1/extractions/tasks/{task['id']}", headers=headers).status_code == 404
     assert client.delete(f"/api/v1/extractions/events/{event['id']}", headers=headers).status_code == 404
+
+    # Soft delete: deleted items appear in recently deleted and can be restored.
+    deleted_items = client.get("/api/v1/extractions/deleted", headers=headers)
+    assert deleted_items.status_code == 200
+    assert any(
+        item["id"] == task["id"] and item["deleted_at"] for item in deleted_items.json()["tasks"]
+    )
+    assert any(
+        item["id"] == event["id"] and item["deleted_at"]
+        for item in deleted_items.json()["events"]
+    )
+    ics_after_delete = client.get(
+        "/api/v1/extractions/export.ics", headers=headers, params={"status": "confirmed"}
+    )
+    assert ics_after_delete.status_code == 200
+    assert "Quarterly review" not in ics_after_delete.text
+
+    assert (
+        client.post(
+            f"/api/v1/extractions/tasks/{task['id']}/restore", headers=other_headers
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/api/v1/extractions/events/{event['id']}/restore", headers=other_headers
+        ).status_code
+        == 404
+    )
+    restored_task = client.post(
+        f"/api/v1/extractions/tasks/{task['id']}/restore", headers=headers
+    )
+    assert restored_task.status_code == 200, restored_task.text
+    assert restored_task.json()["deleted_at"] is None
+    restored_event = client.post(
+        f"/api/v1/extractions/events/{event['id']}/restore", headers=headers
+    )
+    assert restored_event.status_code == 200, restored_event.text
+    assert restored_event.json()["status"] == "confirmed"
+    assert restored_event.json()["deleted_at"] is None
+    remaining = client.get("/api/v1/extractions", headers=headers).json()
+    assert any(item["id"] == task["id"] for item in remaining["tasks"])
+    assert any(item["id"] == event["id"] for item in remaining["events"])
+    deleted_items = client.get("/api/v1/extractions/deleted", headers=headers).json()
+    assert all(item["id"] != task["id"] for item in deleted_items["tasks"])
+    assert all(item["id"] != event["id"] for item in deleted_items["events"])
+    ics_after_restore = client.get(
+        "/api/v1/extractions/export.ics", headers=headers, params={"status": "confirmed"}
+    )
+    assert "Quarterly review" in ics_after_restore.text
+
+    # Active items cannot be purged directly; deleted items can be purged permanently.
+    assert (
+        client.delete(f"/api/v1/extractions/events/{event['id']}/purge", headers=headers).status_code
+        == 400
+    )
+    assert client.delete(f"/api/v1/extractions/tasks/{task['id']}", headers=headers).status_code == 200
+    assert (
+        client.delete(
+            f"/api/v1/extractions/tasks/{task['id']}/purge", headers=other_headers
+        ).status_code
+        == 404
+    )
+    purged = client.delete(f"/api/v1/extractions/tasks/{task['id']}/purge", headers=headers)
+    assert purged.status_code == 200, purged.text
+    assert (
+        client.delete(f"/api/v1/extractions/tasks/{task['id']}/purge", headers=headers).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/api/v1/extractions/tasks/{task['id']}/restore", headers=headers
+        ).status_code
+        == 404
+    )
+    deleted_items = client.get("/api/v1/extractions/deleted", headers=headers).json()
+    assert all(item["id"] != task["id"] for item in deleted_items["tasks"])
 
 
 def test_p2_byok_policy_pii_and_usage_report(client, db_session, monkeypatch):

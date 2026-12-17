@@ -18,7 +18,7 @@ from typing import Any, Protocol
 import httpx
 
 from app.core.config import Settings, get_settings
-from app.core.time_extract import extract_datetime
+from app.core.time_extract import extract_datetime, extract_datetime_range
 
 
 @dataclass
@@ -127,7 +127,12 @@ class MockProvider:
                     reference = None
             offset = get_settings().local_timezone_offset_minutes
             due_at = extract_datetime(body_part, reference, default_hour=18, offset_minutes=offset)
-            start_at = extract_datetime(body_part, reference, default_hour=9, offset_minutes=offset)
+            start_at, range_end_at = extract_datetime_range(
+                body_part, reference, default_hour=9, offset_minutes=offset
+            )
+            event_end_at = range_end_at or (
+                start_at + timedelta(hours=1) if start_at else None
+            )
             task_title = f"处理：{subject}" if chinese else f"Follow up: {subject}"
             tasks = [
                 {
@@ -150,7 +155,7 @@ class MockProvider:
                         if chinese
                         else "Meeting or call mentioned in the email (Mock).",
                         "start_at": start_at.isoformat() if start_at else None,
-                        "end_at": (start_at + timedelta(hours=1)).isoformat() if start_at else None,
+                        "end_at": event_end_at.isoformat() if event_end_at else None,
                         "location": None,
                         "attendees": [],
                         "meeting_url": None,
