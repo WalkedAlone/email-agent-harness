@@ -134,7 +134,7 @@ export default function SearchPage() {
       <PageHeader
         icon="sparkles"
         title={t("searchTitle")}
-        description="跨邮箱检索邮件正文与附件文本，或让 AI 阅读相关邮件并给出带引用的回答。"
+        description="跨邮箱检索邮件正文与 OCR 附件文本，或让 AI 在约 1M token 上下文内阅读相关邮件并给出带引用的回答。"
         actions={
           <Button
             variant="secondary"

@@ -84,8 +84,10 @@ services:
       HARNESS_PII_MASKING_ENABLED: ${HARNESS_PII_MASKING_ENABLED:-true}
       HARNESS_ALLOW_ATTACHMENT_FULL_TEXT: ${HARNESS_ALLOW_ATTACHMENT_FULL_TEXT:-false}
       HARNESS_OCR_ENABLED: ${HARNESS_OCR_ENABLED:-true}
-      HARNESS_OCR_SERVICE_URL: ${HARNESS_OCR_SERVICE_URL:-}
+      HARNESS_OCR_SERVICE_URL: ${HARNESS_OCR_SERVICE_URL:-http://ocr:8080}
       HARNESS_OCR_DAILY_PAGE_LIMIT: ${HARNESS_OCR_DAILY_PAGE_LIMIT:-100}
+      HARNESS_AUTO_EXTRACT_ATTACHMENTS: ${HARNESS_AUTO_EXTRACT_ATTACHMENTS:-true}
+      HARNESS_AUTO_EXTRACT_MAX_ATTACHMENTS_PER_SYNC: ${HARNESS_AUTO_EXTRACT_MAX_ATTACHMENTS_PER_SYNC:-20}
       HARNESS_USER_DAILY_SEND_LIMIT: ${HARNESS_USER_DAILY_SEND_LIMIT:-100}
       HARNESS_TRASH_RETENTION_DAYS: ${HARNESS_TRASH_RETENTION_DAYS:-30}
       HARNESS_ATTACHMENT_TEMP_RETENTION_DAYS: ${HARNESS_ATTACHMENT_TEMP_RETENTION_DAYS:-30}
@@ -105,9 +107,13 @@ services:
       HARNESS_AUTO_SYNC_INITIAL_DELAY_SECONDS: ${HARNESS_AUTO_SYNC_INITIAL_DELAY_SECONDS:-10}
       HARNESS_AUTO_ANALYZE_NEW_MESSAGES: ${HARNESS_AUTO_ANALYZE_NEW_MESSAGES:-true}
       HARNESS_AUTO_ANALYZE_MAX_MESSAGES_PER_SYNC: ${HARNESS_AUTO_ANALYZE_MAX_MESSAGES_PER_SYNC:-5}
-      HARNESS_CHAT_SHORT_TERM_WINDOW: ${HARNESS_CHAT_SHORT_TERM_WINDOW:-12}
+      HARNESS_CHAT_CONTEXT_WINDOW_TOKENS: ${HARNESS_CHAT_CONTEXT_WINDOW_TOKENS:-1000000}
+      HARNESS_CHAT_MAX_OUTPUT_TOKENS: ${HARNESS_CHAT_MAX_OUTPUT_TOKENS:-4096}
+      HARNESS_CHAT_EMAIL_EXCERPT_CHARS: ${HARNESS_CHAT_EMAIL_EXCERPT_CHARS:-120000}
+      HARNESS_CHAT_ATTACHMENT_EXCERPT_CHARS: ${HARNESS_CHAT_ATTACHMENT_EXCERPT_CHARS:-120000}
       HARNESS_CHAT_MAX_REFERENCE_EMAILS: ${HARNESS_CHAT_MAX_REFERENCE_EMAILS:-10}
       HARNESS_CHAT_LONG_TERM_MEMORY_LIMIT: ${HARNESS_CHAT_LONG_TERM_MEMORY_LIMIT:-50}
+      HARNESS_CHAT_MODEL: ${HARNESS_CHAT_MODEL:-}
     ports:
       - "8000:8000"
     depends_on:
@@ -117,18 +123,23 @@ services:
         condition: service_healthy
       minio:
         condition: service_started
+      ocr:
+        condition: service_healthy
     restart: unless-stopped
 
-  # Optional local OCR service (Tesseract with chi_sim+eng).
-  # Start with: docker compose -f deploy/docker-compose.yml --profile ocr up -d
-  # Then set HARNESS_OCR_SERVICE_URL=http://ocr:8080 in .env.
+  # Local OCR service (Tesseract with chi_sim+eng, PDF rendering via PyMuPDF).
   ocr:
-    profiles: ["ocr"]
     build:
       context: ..
       dockerfile: deploy/docker/ocr.Dockerfile
     ports:
       - "8080:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz', timeout=2)\""]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 10
     restart: unless-stopped
 
   user-web:

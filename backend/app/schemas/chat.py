@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -71,6 +71,7 @@ class ChatSendResponse(BaseModel):
     assistant_message: ChatMessageResponse
     citations: list[Citation] = []
     referenced_messages: list[Citation] = []
+    context_usage: dict[str, Any] | None = None
     model: str | None = None
     usage: ModelUsageResponse | None = None
 

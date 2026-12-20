@@ -84,6 +84,8 @@ class Settings(BaseSettings):
     max_attachment_bytes: int = 25 * 1024 * 1024
     max_attachments_per_message: int = 20
     attachment_extract_chars: int = 100_000
+    auto_extract_attachments: bool = True
+    auto_extract_max_attachments_per_sync: int = 20
     ocr_enabled: bool = True
     ocr_service_url: str | None = None
     ocr_timeout_seconds: float = 60.0
@@ -107,7 +109,11 @@ class Settings(BaseSettings):
     auto_sync_initial_delay_seconds: int = 10
     auto_analyze_new_messages: bool = True
     auto_analyze_max_messages_per_sync: int = 5
-    chat_short_term_window: int = 12
+    chat_context_window_tokens: int = 1_000_000
+    chat_max_output_tokens: int = 4096
+    chat_email_excerpt_chars: int = 120_000
+    chat_attachment_excerpt_chars: int = 120_000
+    chat_history_fetch_limit: int = 2000
     chat_max_reference_emails: int = 10
     chat_long_term_memory_limit: int = 50
     chat_model: str | None = None

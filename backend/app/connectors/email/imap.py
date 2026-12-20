@@ -430,6 +430,49 @@ class ImapConnector:
         finally:
             self._close(client)
 
+    def fetch_message(
+        self, context: AccountContext, folder: FolderInfo, provider_message_id: str
+    ) -> RawMessage | None:
+        try:
+            uid_value = int(provider_message_id)
+        except (TypeError, ValueError):
+            return None
+        client = self._connect(context)
+        try:
+            typ, data = self._select_folder(
+                client, f'"{folder.provider_folder_id}"', readonly=True
+            )
+            if typ != "OK":
+                return None
+            typ, fetch_data = client.uid("FETCH", str(uid_value), "(FLAGS BODY.PEEK[])")
+            if typ != "OK":
+                return None
+            raw_bytes: bytes | None = None
+            flags: list[str] = []
+            for item in fetch_data or []:
+                if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], (bytes, bytearray)):
+                    header_part = item[0] if isinstance(item[0], (bytes, bytearray)) else b""
+                    raw_bytes = bytes(item[1])
+                    flags_match = re.search(rb"FLAGS \(([^)]*)\)", header_part, re.IGNORECASE)
+                    if flags_match:
+                        flags = [
+                            flag.decode("ascii", errors="ignore")
+                            for flag in flags_match.group(1).split()
+                        ]
+                    break
+            if raw_bytes is None:
+                return None
+            return parse_raw_message(
+                raw_bytes,
+                uid=str(uid_value),
+                flags=flags,
+                charsets=self.charsets,
+            )
+        except imaplib.IMAP4.error as exc:
+            raise TransientError(f"IMAP fetch error: {exc}") from exc
+        finally:
+            self._close(client)
+
     def sync(
         self,
         context: AccountContext,

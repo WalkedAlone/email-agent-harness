@@ -365,6 +365,16 @@ class MockEmailConnector:
     def test_connection(self, context: AccountContext) -> None:
         return None
 
+    def fetch_message(
+        self, context: AccountContext, folder: FolderInfo, provider_message_id: str
+    ) -> RawMessage | None:
+        dataset = _build_dataset(context.email_address)
+        folder_key = folder.provider_folder_id.upper()
+        for message in dataset.get(folder_key, []):
+            if message.provider_message_id == provider_message_id:
+                return message
+        return None
+
     def list_folders(self, context: AccountContext) -> list[FolderInfo]:
         return [
             FolderInfo(provider_folder_id="INBOX", name="收件箱", role="inbox"),

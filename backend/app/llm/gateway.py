@@ -179,18 +179,18 @@ class MockProvider:
         if "category: urgent|normal|ignore" in lowered:
             return (
                 "category: normal\n"
-                "reason: Mock triage based on the supplied email.\n"
+                "reason: 模拟分诊：根据邮件内容默认归为普通。\n"
                 "confidence: 0.70"
             )
         if "morning email digest" in lowered or "daily digest" in lowered:
             blocks = self._extract_blocks(joined)
             if blocks:
-                lines = ["Mock daily digest:"]
+                lines = ["模拟每日摘要："]
                 for block in blocks[:5]:
-                    subject = block["subject"] or "(no subject)"
+                    subject = block["subject"] or "（无主题）"
                     lines.append(f"- {subject} — {block['sender']}")
                 return "\n".join(lines)
-            return "Mock daily digest: no urgent actions detected. Routine updates are summarized."
+            return "模拟每日摘要：未发现紧急事项，常规更新已汇总。"
         if "thread summary" in lowered or "summarize the email thread" in lowered:
             blocks = self._extract_blocks(joined)
             if blocks:
@@ -201,10 +201,10 @@ class MockProvider:
                     dict.fromkeys(block["sender"] for block in blocks if block["sender"])
                 )
                 return (
-                    f"Mock thread summary: 共 {len(blocks)} 封邮件；主题：{subjects or '无主题'}；"
+                    f"Mock 线程摘要：共 {len(blocks)} 封邮件；主题：{subjects or '无主题'}；"
                     f"参与者：{senders or '未知'}。"
                 )
-            return "Mock thread summary: participants discussed the topic; no open blockers."
+            return "Mock 线程摘要：参与者讨论了相关主题，暂无未决阻塞事项。"
         if "email excerpts:" in lowered or "question:" in lowered:
             qa_reply = self._qa_reply(joined)
             if qa_reply:

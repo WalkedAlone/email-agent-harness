@@ -16,6 +16,7 @@ What to leave out:
 - Never mention any brand, product, event, or offer that appears only in those excluded messages, not even to say they were skipped.
 
 Style:
+- Always reply in Simplified Chinese (简体中文), even if the emails are in another language.
 - Plain text, short sentences, no markdown, and no preamble such as "Here is your digest".
 - Keep the whole digest under 220 words.
 - Do not invent facts, names, dates, or numbers that are not in the emails.
@@ -24,7 +25,7 @@ Style:
 
 def write_daily_digest(emails: list[dict], lm: LMCallable) -> str:
     if not emails:
-        return "No emails arrived for this day. The inbox is quiet."
+        return "当天没有新邮件，收件箱很安静。"
     ordered = sorted(emails, key=lambda email: str(email.get("date", "")))
     day = str(ordered[0].get("date", ""))[:10] or "an unknown date"
     blocks: list[str] = []
@@ -63,11 +64,11 @@ def write_daily_digest(emails: list[dict], lm: LMCallable) -> str:
             return partial.strip()
         detail = str(exc).strip()
         reason = (
-            f"Daily digest unavailable: {detail}"
+            f"每日摘要暂不可用：{detail}"
             if detail
-            else f"Daily digest unavailable ({type(exc).__name__})."
+            else f"每日摘要暂不可用（{type(exc).__name__}）。"
         )
         return reason
     if not isinstance(reply, str):
         reply = str(reply)
-    return reply.strip() or "No digest text was produced for this day."
+    return reply.strip() or "未能生成当日摘要。"

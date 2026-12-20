@@ -129,6 +129,7 @@ export interface SyncResult {
   messages_updated: number;
   threads_created: number;
   attachments_created: number;
+  attachments_extracted?: number;
   auto_triaged?: number;
   auto_summarized?: number;
   tasks_created?: number;
@@ -239,12 +240,28 @@ export interface ChatMemory {
   updated_at: string;
 }
 
+export interface ChatContextUsage {
+  window_tokens: number;
+  input_budget_tokens: number;
+  output_reserve_tokens: number;
+  estimated_input_tokens: number;
+  system_tokens: number;
+  memory_tokens: number;
+  email_context_tokens: number;
+  history_tokens: number;
+  history_messages_included: number;
+  history_messages_total: number;
+  history_truncated: boolean;
+  referenced_email_count: number;
+}
+
 export interface ChatSendResult {
   conversation: ChatConversation;
   user_message: ChatMessage;
   assistant_message: ChatMessage;
   citations: Citation[];
   referenced_messages: Citation[];
+  context_usage: ChatContextUsage | null;
   model: string | null;
   usage: ModelUsage | null;
 }

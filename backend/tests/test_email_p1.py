@@ -137,7 +137,7 @@ def test_p1_email_inbox_search_ai_usage_flow(client, db_session):
         f"/api/v1/email/threads/{first_thread['id']}/summary", headers=headers
     )
     assert summary.status_code == 200, summary.text
-    assert "Mock thread summary" in summary.json()["summary"]
+    assert "线程摘要" in summary.json()["summary"]
     detail_after = client.get(f"/api/v1/email/threads/{first_thread['id']}", headers=headers)
     assert detail_after.json()["summary"]
 

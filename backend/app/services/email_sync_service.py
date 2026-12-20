@@ -5,9 +5,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.connectors.email.base import (
@@ -215,6 +216,143 @@ def _upsert_message(
     return created, bool(thread_created), attachments_created, message
 
 
+def _auto_extract_attachments(
+    db: Session, user: User, account_id: str, created_inbox: list[tuple[str, float]]
+) -> int:
+    settings = get_settings()
+    if not settings.auto_extract_attachments:
+        return 0
+    limit = max(0, settings.auto_extract_max_attachments_per_sync)
+    if limit == 0:
+        return 0
+
+    from app.services import attachment_service
+
+    ocr_ready = bool(settings.ocr_enabled and settings.ocr_service_url)
+    stmt = (
+        select(Attachment)
+        .join(EmailMessage, Attachment.message_id == EmailMessage.id)
+        .join(EmailAccount, Attachment.account_id == EmailAccount.id)
+        .where(
+            Attachment.account_id == account_id,
+            EmailAccount.user_id == user.id,
+            EmailMessage.deleted_at.is_(None),
+            Attachment.content.is_not(None),
+            Attachment.extraction_status.in_(["pending", "needs_ocr"]),
+        )
+    )
+    if ocr_ready:
+        # Retry previously "needs_ocr" attachments (e.g. synced before OCR was enabled),
+        # but apply a short cooldown so a blank/unreadable PDF is not re-OCR'd every cycle.
+        retry_before = utc_now() - timedelta(minutes=10)
+        stmt = stmt.where(
+            or_(
+                Attachment.extraction_status == "pending",
+                and_(
+                    Attachment.extraction_status == "needs_ocr",
+                    or_(
+                        Attachment.extracted_at.is_(None),
+                        Attachment.extracted_at <= retry_before,
+                    ),
+                ),
+            )
+        )
+    else:
+        stmt = stmt.where(Attachment.extraction_status == "pending")
+    attachments = list(
+        db.scalars(
+            stmt.order_by(Attachment.created_at.desc()).limit(limit)
+        ).all()
+    )
+    if not attachments and not created_inbox:
+        return 0
+    extracted = 0
+    for attachment in attachments:
+        attachment_id = attachment.id
+        try:
+            updated = attachment_service.extract_attachment(db, user, attachment_id)
+            if updated.extraction_status == "extracted":
+                extracted += 1
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            logger.warning(
+                "auto_attachment_extract_failed",
+                extra={"attachment_id": attachment_id, "error": str(exc)[:300]},
+            )
+    return extracted
+
+
+def refresh_attachment_content(
+    db: Session, user: User, attachment_id: str
+) -> Attachment | None:
+    """Fetch missing attachment content from the source mailbox on demand."""
+    settings = get_settings()
+    attachment = db.get(Attachment, attachment_id)
+    if attachment is None or attachment.content is not None:
+        return attachment
+    message = db.get(EmailMessage, attachment.message_id)
+    if message is None:
+        return attachment
+    account = get_owned_account(db, user, attachment.account_id)
+    connector = build_connector(account)
+    fetch_message = getattr(connector, "fetch_message", None)
+    if fetch_message is None:
+        return attachment
+    folder = db.get(MailboxFolder, message.folder_id) if message.folder_id else None
+    folder_info = (
+        FolderInfo(
+            provider_folder_id=folder.provider_folder_id,
+            name=folder.name,
+            role=folder.role,
+        )
+        if folder is not None
+        else FolderInfo(provider_folder_id="INBOX", name="INBOX", role="inbox")
+    )
+    context = account_context(account)
+    original_credentials = dict(context.credentials)
+    try:
+        raw = fetch_message(context, folder_info, message.provider_message_id)
+    finally:
+        if context.credentials != original_credentials:
+            account.credentials_encrypted = encrypt_credentials(context.credentials)
+            db.commit()
+    if raw is None:
+        return attachment
+    candidates = list(raw.attachments or [])
+    chosen = None
+    if attachment.provider_attachment_id:
+        chosen = next(
+            (
+                item
+                for item in candidates
+                if item.provider_attachment_id == attachment.provider_attachment_id
+            ),
+            None,
+        )
+    if chosen is None:
+        chosen = next(
+            (item for item in candidates if item.filename == attachment.filename),
+            None,
+        )
+    if chosen is None and len(candidates) == 1:
+        chosen = candidates[0]
+    if chosen is None or chosen.content is None:
+        return attachment
+    if len(chosen.content) > settings.max_attachment_bytes:
+        attachment.extraction_error = "Attachment exceeds the size limit."
+        db.commit()
+        return attachment
+    attachment.content = chosen.content
+    attachment.size_bytes = len(chosen.content)
+    attachment.sha256 = hashlib.sha256(chosen.content).hexdigest()
+    attachment.mime_type = chosen.mime_type or attachment.mime_type
+    attachment.scan_status = "pending"
+    attachment.extraction_status = "pending"
+    attachment.extraction_error = None
+    db.commit()
+    return attachment
+
+
 def _auto_analyze_new_messages(
     db: Session, user: User, created_inbox: list[tuple[str, float]]
 ) -> dict[str, int]:
@@ -295,6 +433,7 @@ def sync_account(
         "messages_updated": 0,
         "threads_created": 0,
         "attachments_created": 0,
+        "attachments_extracted": 0,
         "folders_synced": 0,
         "auto_triaged": 0,
         "auto_summarized": 0,
@@ -387,8 +526,11 @@ def sync_account(
         account.status = "connected"
         account.sync_error = None
         db.commit()
-        # Run expensive model analysis after the core sync commit so failures
-        # never lose sync cursors or newly stored messages.
+        # Run attachment extraction/OCR and model analysis after the core sync
+        # commit so failures never lose sync cursors or newly stored messages.
+        counts["attachments_extracted"] = _auto_extract_attachments(
+            db, user, account.id, created_inbox
+        )
         counts.update(_auto_analyze_new_messages(db, user, created_inbox))
         record_audit(
             db,

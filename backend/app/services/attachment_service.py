@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import logging
+import re
 import zipfile
 from datetime import UTC, datetime, time
 from pathlib import PurePosixPath
@@ -22,6 +24,8 @@ from app.models.usage import UsageLedger
 from app.models.user import User
 from app.services.audit_service import record_audit
 from app.services.model_service import record_ocr_usage
+
+logger = logging.getLogger(__name__)
 
 TEXT_EXTENSIONS = {".txt", ".csv", ".md", ".json", ".html", ".htm", ".xml"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
@@ -107,14 +111,23 @@ def _extract_pdf(content: bytes, max_pages: int) -> tuple[str, int]:
             f"PDF has {page_count} pages, exceeding the {max_pages} page limit.", "failed"
         )
     parts: list[str] = []
+    pages_without_text = 0
     for page in reader.pages:
         try:
-            parts.append(page.extract_text() or "")
+            page_text = page.extract_text() or ""
         except Exception:
-            parts.append("")
+            page_text = ""
+        if len(re.sub(r"\s+", "", page_text)) < 5:
+            pages_without_text += 1
+        parts.append(page_text)
     text = clean_text("\n".join(parts))
     if not text:
         raise AttachmentExtractionError("PDF has no embedded text and requires OCR.", "needs_ocr")
+    if pages_without_text:
+        raise AttachmentExtractionError(
+            f"PDF has {pages_without_text} page(s) without embedded text and requires OCR.",
+            "needs_ocr",
+        )
     return text, page_count
 
 
@@ -165,12 +178,14 @@ def _ocr_quota_used_today(db: Session) -> int:
     )
 
 
-def _extract_image(
+def _extract_with_ocr(
     db: Session,
     *,
     user: User,
     attachment: Attachment,
     content: bytes,
+    filename: str | None = None,
+    mime_type: str | None = None,
 ) -> tuple[str, int]:
     settings = get_settings()
     if not settings.ocr_enabled or not settings.ocr_service_url:
@@ -187,8 +202,14 @@ def _extract_image(
     try:
         response = httpx.post(
             f"{settings.ocr_service_url.rstrip('/')}/ocr",
-            files={"file": (attachment.filename, content, attachment.mime_type or "image/png")},
-            data={"language": "ch"},
+            files={
+                "file": (
+                    filename or attachment.filename,
+                    content,
+                    mime_type or attachment.mime_type or "application/octet-stream",
+                )
+            },
+            data={"language": "ch", "max_pages": str(settings.ocr_max_pages)},
             timeout=settings.ocr_timeout_seconds,
         )
     except httpx.HTTPError as exc:
@@ -225,6 +246,38 @@ def _extract_image(
     return text, pages
 
 
+def _extract_image(
+    db: Session,
+    *,
+    user: User,
+    attachment: Attachment,
+    content: bytes,
+) -> tuple[str, int]:
+    return _extract_with_ocr(
+        db,
+        user=user,
+        attachment=attachment,
+        content=content,
+        mime_type=attachment.mime_type or "image/png",
+    )
+
+
+def _extract_pdf_with_ocr(
+    db: Session,
+    *,
+    user: User,
+    attachment: Attachment,
+    content: bytes,
+) -> tuple[str, int]:
+    return _extract_with_ocr(
+        db,
+        user=user,
+        attachment=attachment,
+        content=content,
+        mime_type="application/pdf",
+    )
+
+
 def extract_attachment(
     db: Session,
     user: User,
@@ -236,7 +289,23 @@ def extract_attachment(
     attachment, _message = get_attachment_owned(db, user, attachment_id)
     if not force and attachment.extracted_text and attachment.extraction_status == "extracted":
         return attachment
+    fetch_error: str | None = None
+    if attachment.content is None and attachment.extraction_status != "rejected":
+        try:
+            from app.services import email_sync_service
+
+            refreshed = email_sync_service.refresh_attachment_content(db, user, attachment.id)
+            if refreshed is not None:
+                attachment = refreshed
+        except Exception as exc:  # noqa: BLE001
+            fetch_error = str(exc)[:300]
+            logger.warning(
+                "attachment_content_fetch_failed",
+                extra={"attachment_id": attachment.id, "error": fetch_error},
+            )
     scan_status, scan_error = _scan_attachment(attachment.filename, attachment.content)
+    if attachment.content is None and scan_error and fetch_error:
+        scan_error = f"{scan_error} (fetch failed: {fetch_error})"
     attachment.scan_status = scan_status
     if scan_error:
         attachment.extraction_status = "rejected" if scan_status == "rejected" else "no_content"
@@ -250,7 +319,18 @@ def extract_attachment(
         if ext in TEXT_EXTENSIONS:
             text, pages = _extract_text_file(attachment.content), 1
         elif ext == ".pdf":
-            text, pages = _extract_pdf(attachment.content, settings.ocr_max_pages)
+            try:
+                text, pages = _extract_pdf(attachment.content, settings.ocr_max_pages)
+            except AttachmentExtractionError as exc:
+                if exc.status != "needs_ocr":
+                    raise
+                text, pages = _extract_pdf_with_ocr(
+                    db, user=user, attachment=attachment, content=attachment.content
+                )
+                if not text:
+                    raise AttachmentExtractionError(
+                        "OCR service returned no text for the PDF.", "needs_ocr"
+                    ) from exc
         elif ext == ".docx":
             text, pages = _extract_docx(attachment.content)
         elif ext == ".xlsx":

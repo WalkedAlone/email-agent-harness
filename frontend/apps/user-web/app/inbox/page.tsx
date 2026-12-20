@@ -126,6 +126,7 @@ export default function InboxPage() {
       const client = createApiClient();
       let created = 0;
       let updated = 0;
+      let attachmentsExtracted = 0;
       let triaged = 0;
       let summarized = 0;
       let tasks = 0;
@@ -134,15 +135,19 @@ export default function InboxPage() {
         const result = await client.syncAccount(token, account.id);
         created += result.messages_created;
         updated += result.messages_updated;
+        attachmentsExtracted += result.attachments_extracted ?? 0;
         triaged += result.auto_triaged ?? 0;
         summarized += result.auto_summarized ?? 0;
         tasks += result.tasks_created ?? 0;
         events += result.events_created ?? 0;
       }
-      const automatic =
-        triaged || summarized || tasks || events
-          ? `；自动分诊 ${triaged} 封、生成摘要 ${summarized} 个会话、待办候选 ${tasks} 个、日程候选 ${events} 个`
-          : "";
+      const automaticParts: string[] = [];
+      if (attachmentsExtracted) automaticParts.push(`解析/OCR 附件 ${attachmentsExtracted} 个`);
+      if (triaged) automaticParts.push(`自动分诊 ${triaged} 封`);
+      if (summarized) automaticParts.push(`生成摘要 ${summarized} 个会话`);
+      if (tasks) automaticParts.push(`待办候选 ${tasks} 个`);
+      if (events) automaticParts.push(`日程候选 ${events} 个`);
+      const automatic = automaticParts.length > 0 ? `；${automaticParts.join("、")}` : "";
       toast.success("同步完成", `新增 ${created} 封邮件，更新 ${updated} 封邮件${automatic}。`);
       await loadThreads();
     } catch (caught) {
@@ -181,7 +186,7 @@ export default function InboxPage() {
       <PageHeader
         icon="inbox"
         title={t("inbox")}
-        description="聚合所有已绑定邮箱的邮件会话；后台定时接收新邮件并自动分诊、生成摘要与待办/日程候选，页面每 30 秒静默刷新。"
+        description="聚合所有已绑定邮箱的邮件会话；后台定时接收新邮件并自动解析/OCR 附件、分诊、生成中文摘要与待办/日程候选，页面每 30 秒静默刷新。"
         actions={
           <>
             <Button

@@ -176,18 +176,14 @@ docker compose -f deploy/docker-compose.yml config
 
 - 草稿与确认发送：AI 或模板生成回复/全部回复/转发/新邮件草稿，支持人工编辑；必须经用户点击确认才进入 `outbox`；发送前检查收件人、主题/正文、外部域名提醒和每日发送配额；Mock、IMAP/SMTP 与 Gmail OAuth 发送，失败自动重试并保留错误；发送成功后草稿记录被物理删除，Outbox 记录保留（`draft_id` 置空以保留发送历史）；排队/发送中的草稿不可删除，失败的草稿删除后 Outbox 失败记录仍保留供审计
 - 基础规则：条件（发件人/域名、主题、正文关键词、附件、分类）与动作（打标签、移动文件夹、生成草稿、站内通知）；支持 dry-run 预览、运行记录、管理员审批后生效；禁止发送/删除/转发类自动动作
-- 附件解析与 OCR：同步时保存附件内容，支持 TXT/CSV/MD/HTML/PDF/DOCX/XLSX/PPTX 文本抽取；图片走可配置的本地 OCR 服务（`HARNESS_OCR_SERVICE_URL`，提供可选 Tesseract 容器），限制 25MB、每封 20 个附件、单文档 100 页、每日 100 页 OCR 配额并做魔数/可执行文件扫描；提取文本进入 BM25 搜索
+- 附件解析与 OCR：同步时保存附件内容（Gmail 自动下载附件内容，IMAP 同步即取回内容），并在同步后自动解析；支持 TXT/CSV/MD/HTML/PDF/DOCX/XLSX/PPTX 文本抽取；PDF 优先提取内嵌文本，扫描版/无文本页自动调用本地 OCR 服务（Tesseract 中英文，PDF 由 PyMuPDF 渲染），图片同样走 OCR；历史缺失内容的附件在点击“提取文本 / OCR”时会尝试从原邮箱回取内容；Docker Compose 默认启动 OCR 容器并设置 `HARNESS_OCR_SERVICE_URL=http://ocr:8080`，限制 25MB、每封 20 个附件、单文档 100 页、每日 100 页 OCR 配额并做魔数/可执行文件扫描；提取文本进入 BM25 搜索与附件查看
 - 待办与日程提取：从邮件正文（管理员允许时可含附件全文）提取任务、截止时间、会议、地点、参会人、会议链接；自动识别中英文相对/绝对时间表达（如“明天下午五点前”“5pm today”“下周三10:30”“2026-12-20 14:00”）、时间段（如“明天10:00-11:30”“今天下午三点到五点”）、相对时长（如“in 2 hours”“两小时后”）及常见时区缩写（UTC/GMT/EST/EDT/PST/PDT 等），并按 `HARNESS_LOCAL_TIMEZONE_OFFSET_MINUTES`（默认 UTC+8）解析为 UTC 时间；仅出现时间且已过期时自动顺延到次日；模型返回无时区的时间按本地时区解释；模型未返回时间时由确定性解析器按条目文本补齐；支持确认/忽略/软删除、恢复与永久删除（页面“最近删除”），支持导出已确认项目为 iCal（VEVENT/VTODO）
 - 员工 BYOK 与模型策略：支持 DeepSeek/OpenAI/Gemini/Anthropic/自定义 OpenAI 兼容网关；个人 API Key 加密保存且不回显；员工选择公司默认模型或个人模型；管理员配置 BYOK 开关、提供方白名单、外部模型开关、附件全文发送与 PII 脱敏策略
 - 数据边界与配额：模型调用前支持邮箱、手机号、身份证、银行卡 PII 脱敏并记录审计；用户级/企业级月度 Token 配额（80% 提醒、100% 拒绝）、OCR 页数配额、发送配额；员工端用量报表与管理员企业用量报表
 
-### 启动可选本地 OCR 服务
+### 启动本地 OCR 服务
 
-```bash
-docker compose -f deploy/docker-compose.yml --profile ocr up -d ocr
-```
-
-然后在 `.env` 设置 `HARNESS_OCR_SERVICE_URL=http://ocr:8080` 并重启后端。OCR 服务返回 `{text, pages}`，也可以替换为企业自建 OCR HTTP 服务。
+Docker Compose 会默认启动本地 OCR 服务（`ocr` 容器），后端默认使用 `HARNESS_OCR_SERVICE_URL=http://ocr:8080`；非 Docker 本地运行后端时，可单独启动该服务并设置 `HARNESS_OCR_SERVICE_URL=http://localhost:8080`。OCR 服务支持图片与 PDF，返回 `{text, pages}`，也可以替换为企业自建 OCR HTTP 服务。
 
 ### P2 新增主要接口
 
@@ -201,16 +197,18 @@ docker compose -f deploy/docker-compose.yml --profile ocr up -d ocr
 ## P4 自动化收信与对话记忆
 
 - **后台自动同步**：后端启动时创建轮询任务，默认每 60 秒同步所有启用且状态正常的邮箱（`HARNESS_AUTO_SYNC_ENABLED`、`HARNESS_AUTO_SYNC_INTERVAL_SECONDS`、`HARNESS_AUTO_SYNC_INITIAL_DELAY_SECONDS`）；手动点击同步仍可立即触发。收件箱页面每 30 秒静默刷新列表。
+- **附件自动解析与 OCR**：同步新邮件后自动解析附件文本；Gmail 同步会下载附件内容，IMAP 同步已带附件内容；PDF 优先提取内嵌文本，扫描版/无文本页自动调用 OCR 服务（默认 `http://ocr:8080`）并写入 `extracted_text`；同步响应返回 `attachments_extracted`。
 - **新邮件自动分析**：同步完成后，对本次新增的收件箱邮件（按时间倒序，默认最多 `HARNESS_AUTO_ANALYZE_MAX_MESSAGES_PER_SYNC=5` 封）自动执行：
-  - AI 分诊（`urgent/normal/ignore` + 理由 + 置信度）写入邮件，收件箱/工作台显示紧急徽标；
+  - AI 分诊（`urgent/normal/ignore` + 中文理由 + 置信度）写入邮件，收件箱/工作台显示紧急徽标；发票/收据/账单类邮件默认 `normal`（而非 `urgent` 或 `ignore`），只有明确要求限时审批或付款时才为 `urgent`；
   - 调用待办/日程提取生成 `candidate` 状态的待办与会议候选，用户可在“待办与日程”页面确认、忽略、删除或恢复；
-  - 为涉及的邮件线程自动生成/更新 AI 摘要；
-  - 分析在核心同步提交后执行，单封失败不会影响已同步邮件与游标；同步响应返回 `auto_triaged / auto_summarized / tasks_created / events_created`。
+  - 为涉及的邮件线程自动生成/更新中文 AI 摘要（线程摘要与每日摘要均固定输出简体中文）；
+  - 分析在核心同步提交后执行，单封失败不会影响已同步邮件与游标；同步响应返回 `attachments_extracted / auto_triaged / auto_summarized / tasks_created / events_created`。
+- **首页新邮件摘要**：首页顶部“新邮件摘要与紧急程度”区域直接展示最新邮件的紧急/普通/忽略徽标、分诊理由和中文摘要，无需进入详情页。
 - **多轮对话与记忆**：
-  - **短期记忆**：每个会话的所有消息保存在 `chat_messages`，调用模型时自动带入当前会话最近 `HARNESS_CHAT_SHORT_TERM_WINDOW=12` 条消息，支持连续追问；
+  - **1M 上下文（短期记忆）**：每个会话的所有消息保存在 `chat_messages`，调用模型时按约 1M token 上下文预算（`HARNESS_CHAT_CONTEXT_WINDOW_TOKENS=1000000`）动态纳入系统提示、长期记忆、引用邮件/OCR 附件结果、完整会话历史与当前问题，并预留输出 token，不再固定截断为 12 条消息；模型实际支持的上下文长度需与所配置模型匹配；调用响应返回 `context_usage` 用量明细；
   - **长期记忆**：`chat_memories` 按用户保存事实/偏好/指令，自动注入每次对话的系统提示；支持在对话框“长期记忆”面板新增/删除、将 AI 回复“保存为长期记忆”，或在发送时勾选“同时保存到长期记忆”；
-  - **搜索/问答对话**：搜索页可勾选最多 10 封结果邮件作为引用（`HARNESS_CHAT_MAX_REFERENCE_EMAILS=10`）后开启对话；未手动引用时按问题自动检索相关邮件（最多 10 封），并保留上一轮引用用于追问；回答带引用邮件链接；
-  - **邮件直接对话**：邮件线程页支持“开启对话”（整线程上下文）及每封邮件“对话”（单封邮件上下文）；
+  - **搜索/问答对话**：搜索页可勾选最多 10 封结果邮件作为引用（`HARNESS_CHAT_MAX_REFERENCE_EMAILS=10`）后开启对话；未手动引用时按问题自动检索相关邮件（最多 10 封），并保留上一轮引用用于追问；回答带引用邮件链接；会话中可随时点击“手动添加邮件”搜索并加入/移除引用邮件（最多 10 封）；
+  - **邮件直接对话**：邮件线程页支持“开启对话”（整线程上下文）及每封邮件“对话”（单封邮件上下文），对话中也可再手动添加其他邮件作为引用；
   - **默认模型路由**：聊天使用模型任务 `chat`，支持 `HARNESS_CHAT_MODEL` 单独指定模型，默认跟随公司默认模型或员工 BYOK 模型。
 
 ### P4 新增主要接口

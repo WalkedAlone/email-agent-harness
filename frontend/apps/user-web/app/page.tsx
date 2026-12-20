@@ -133,6 +133,18 @@ export default function HomePage() {
   const errorAccounts = accounts.filter((account) => Boolean(account.sync_error));
   const recentThreads = threads.slice(0, 5);
   const pendingList = [...pendingTasks, ...pendingEvents].slice(0, 4);
+  const analyzedThreads = threads
+    .filter((thread) => thread.summary || thread.latest_message?.triage_category)
+    .slice(0, 6);
+  const urgentCount = analyzedThreads.filter(
+    (thread) => thread.latest_message?.triage_category === "urgent",
+  ).length;
+  const normalCount = analyzedThreads.filter(
+    (thread) => thread.latest_message?.triage_category === "normal",
+  ).length;
+  const ignoreCount = analyzedThreads.filter(
+    (thread) => thread.latest_message?.triage_category === "ignore",
+  ).length;
 
   return (
     <main className="page">
@@ -160,6 +172,103 @@ export default function HomePage() {
           </Callout>
         </div>
       ) : null}
+
+      <Card className="home-summary-panel mb-4">
+        <div className="home-summary-head">
+          <div>
+            <div className="section-label">新邮件摘要与紧急程度</div>
+            <h2 className="home-summary-title">
+              <Icon name="sparkles" size={17} />
+              最新邮件 AI 摘要
+            </h2>
+          </div>
+          <span className="grow" />
+          {!loading ? (
+            <div className="flex gap-2 items-center wrap">
+              <Badge tone="danger">紧急 {urgentCount}</Badge>
+              <Badge tone="info">普通 {normalCount}</Badge>
+              <Badge tone="neutral">忽略 {ignoreCount}</Badge>
+              <Link href="/inbox" className="stat-link inline-flex items-center gap-1">
+                查看全部
+                <Icon name="chevron-right" size={13} />
+              </Link>
+            </div>
+          ) : null}
+        </div>
+        {loading ? (
+          <div className="home-summary-grid">
+            {[0, 1, 2].map((index) => (
+              <div key={index} className="home-summary-card">
+                <Skeleton className="skeleton-line" style={{ width: "35%" }} />
+                <Skeleton className="skeleton-line" style={{ width: "75%", height: 18 }} />
+                <Skeleton className="skeleton-line" style={{ width: "95%" }} />
+                <Skeleton className="skeleton-line" style={{ width: "85%" }} />
+              </div>
+            ))}
+          </div>
+        ) : analyzedThreads.length === 0 ? (
+          <EmptyState
+            icon="sparkles"
+            title="暂无已分析的新邮件"
+            description="绑定邮箱并同步后，AI 会自动生成中文摘要和紧急程度，并直接展示在这里。"
+            action={
+              <Link href="/accounts" className="btn btn-primary btn-sm">
+                <Icon name="plus" size={14} />
+                绑定邮箱
+              </Link>
+            }
+          />
+        ) : (
+          <div className="home-summary-grid">
+            {analyzedThreads.map((thread) => {
+              const latest = thread.latest_message;
+              const category = latest?.triage_category;
+              const summaryText = thread.summary || latest?.snippet || "摘要生成中…";
+              return (
+                <Link
+                  key={thread.id}
+                  href={`/inbox/thread/${thread.id}`}
+                  className="home-summary-card"
+                >
+                  <div className="home-summary-card-top">
+                    {category ? (
+                      <Badge tone={triageTone(category)}>{triageLabel(category)}</Badge>
+                    ) : (
+                      <Badge tone="neutral">待分析</Badge>
+                    )}
+                    <span className="home-summary-meta">
+                      {latest?.from_name || latest?.from_address || "未知发件人"}
+                    </span>
+                    <span className="grow" />
+                    <span className="home-summary-meta">
+                      {formatDateTime(thread.last_message_at)}
+                    </span>
+                  </div>
+                  <div className="home-summary-card-title">
+                    {thread.subject || "(无主题)"}
+                  </div>
+                  <div className="home-summary-meta">
+                    <span>{thread.account_email}</span>
+                    <span>·</span>
+                    <span>{thread.message_count} 封邮件</span>
+                    {latest?.triage_confidence !== null &&
+                    latest?.triage_confidence !== undefined ? (
+                      <>
+                        <span>·</span>
+                        <span>置信度 {Math.round(latest.triage_confidence * 100)}%</span>
+                      </>
+                    ) : null}
+                  </div>
+                  <div className="home-summary-text pre-wrap">{summaryText}</div>
+                  {latest?.triage_reason ? (
+                    <div className="home-summary-reason">分诊理由：{latest.triage_reason}</div>
+                  ) : null}
+                </Link>
+              );
+            })}
+          </div>
+        )}
+      </Card>
 
       <div className="grid grid-stats mb-4">
         <Link href="/accounts" className="card card-hover stat-card" style={{ textDecoration: "none" }}>

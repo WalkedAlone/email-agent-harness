@@ -2,6 +2,7 @@
 
 import {
   createApiClient,
+  type ChatContextUsage,
   type ChatConversation,
   type ChatConversationDetail,
   type ChatMemory,
@@ -28,7 +29,33 @@ export interface ChatReference {
   subject: string;
 }
 
+interface ReferenceCandidate {
+  message_id: string;
+  subject: string;
+  from_address: string;
+  account_email?: string | null;
+  sent_at: string | null;
+  snippet: string;
+}
+
 const MAX_REFERENCES = 10;
+
+function referencesFromConversation(detail: ChatConversationDetail): ChatReference[] {
+  if (detail.kind === "email") return [];
+  const source = [...detail.messages]
+    .reverse()
+    .find((message) => (message.referenced_messages?.length ?? 0) > 0);
+  if (!source) return [];
+  const seen = new Set<string>();
+  const result: ChatReference[] = [];
+  for (const citation of source.referenced_messages) {
+    if (seen.has(citation.message_id)) continue;
+    seen.add(citation.message_id);
+    result.push({ id: citation.message_id, subject: citation.subject });
+    if (result.length >= MAX_REFERENCES) break;
+  }
+  return result;
+}
 
 interface ChatDialogProps {
   open: boolean;
@@ -70,6 +97,12 @@ export function ChatDialog({
   const [input, setInput] = useState("");
   const [saveToMemory, setSaveToMemory] = useState(false);
   const [references, setReferences] = useState<ChatReference[]>([]);
+  const [contextUsage, setContextUsage] = useState<ChatContextUsage | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [pickerResults, setPickerResults] = useState<ReferenceCandidate[]>([]);
+  const [pickerBusy, setPickerBusy] = useState(false);
+  const [pickerError, setPickerError] = useState("");
   const [sideTab, setSideTab] = useState<"conversations" | "memories">("conversations");
   const [memoryInput, setMemoryInput] = useState("");
   const [memoryKind, setMemoryKind] = useState("fact");
@@ -86,6 +119,11 @@ export function ChatDialog({
     setSaveToMemory(false);
     setSideTab("conversations");
     setReferences(initialReferences.slice(0, MAX_REFERENCES));
+    setContextUsage(null);
+    setPickerOpen(false);
+    setPickerQuery("");
+    setPickerResults([]);
+    setPickerError("");
     setActive(null);
     const token = requireAccessToken();
     if (!token) return;
@@ -104,7 +142,10 @@ export function ChatDialog({
       setLoadingActive(true);
       client
         .chatConversation(token, initialConversationId)
-        .then(setActive)
+        .then((detail) => {
+          setActive(detail);
+          setReferences(referencesFromConversation(detail));
+        })
         .catch((caught) => {
           setError(caught instanceof Error ? caught.message : "加载对话失败");
         })
@@ -138,6 +179,9 @@ export function ChatDialog({
     try {
       const detail = await createApiClient().chatConversation(token, conversationId);
       setActive(detail);
+      setReferences(referencesFromConversation(detail));
+      setContextUsage(null);
+      setPickerOpen(false);
       setSideTab("conversations");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "加载对话失败");
@@ -152,6 +196,11 @@ export function ChatDialog({
     setError("");
     setSaveToMemory(false);
     setReferences(initialReferences.slice(0, MAX_REFERENCES));
+    setContextUsage(null);
+    setPickerOpen(false);
+    setPickerQuery("");
+    setPickerResults([]);
+    setPickerError("");
     setSideTab("conversations");
   }
 
@@ -222,6 +271,84 @@ export function ChatDialog({
     }
   }
 
+  function addReferenceCandidate(candidate: ReferenceCandidate) {
+    setReferences((current) => {
+      if (current.some((item) => item.id === candidate.message_id)) return current;
+      if (current.length >= MAX_REFERENCES) {
+        toast.warning(`最多引用 ${MAX_REFERENCES} 封邮件`, "请先移除部分已引用邮件。");
+        return current;
+      }
+      return [
+        ...current,
+        { id: candidate.message_id, subject: candidate.subject || "(无主题)" },
+      ];
+    });
+  }
+
+  async function loadReferenceCandidates(queryText: string) {
+    const token = getAccessToken();
+    if (!token) return;
+    setPickerBusy(true);
+    setPickerError("");
+    try {
+      const client = createApiClient();
+      const queryValue = queryText.trim();
+      if (!queryValue) {
+        const list = await client.messages(token, { limit: 30 });
+        setPickerResults(
+          list.map((item) => ({
+            message_id: item.id,
+            subject: item.subject,
+            from_address: item.from_address,
+            account_email: item.account_email,
+            sent_at: item.sent_at,
+            snippet: item.snippet,
+          })),
+        );
+        return;
+      }
+      const scope = active?.scope || initialScope || "all";
+      const accountIds =
+        active?.account_ids && active.account_ids.length > 0
+          ? active.account_ids
+          : initialAccountIds;
+      const effectiveScope =
+        scope === "selected" && accountIds.length > 0 ? "selected" : "all";
+      const response = await client.search(token, {
+        query: queryValue,
+        scope: effectiveScope,
+        account_ids: effectiveScope === "selected" ? accountIds : [],
+        limit: 20,
+      });
+      setPickerResults(
+        response.results.map((item) => ({
+          message_id: item.message_id,
+          subject: item.subject,
+          from_address: item.from_address,
+          account_email: item.account_email,
+          sent_at: item.sent_at,
+          snippet: item.snippet,
+        })),
+      );
+    } catch (caught) {
+      setPickerError(caught instanceof Error ? caught.message : "搜索邮件失败");
+    } finally {
+      setPickerBusy(false);
+    }
+  }
+
+  function toggleReferencePicker() {
+    if (pickerOpen) {
+      setPickerOpen(false);
+      return;
+    }
+    setPickerOpen(true);
+    setPickerError("");
+    if (!pickerQuery.trim()) {
+      void loadReferenceCandidates("");
+    }
+  }
+
   async function handleSend() {
     const token = getAccessToken();
     const content = input.trim();
@@ -230,6 +357,8 @@ export function ChatDialog({
     setError("");
     try {
       const client = createApiClient();
+      const isEmailConversation =
+        (active?.kind ?? (isEmailContext ? "email" : "search")) === "email";
       let conversationId = active?.id ?? null;
       if (!conversationId) {
         const created = await client.createChatConversation(token, {
@@ -242,14 +371,34 @@ export function ChatDialog({
         });
         conversationId = created.id;
       }
-      await client.sendChatMessage(token, conversationId, {
+      const conversationScope = active?.scope || initialScope;
+      const conversationAccountIds =
+        active?.account_ids && active.account_ids.length > 0
+          ? active.account_ids
+          : initialAccountIds;
+      const sent = await client.sendChatMessage(token, conversationId, {
         content,
         reference_message_ids: references.map((item) => item.id),
         save_to_long_term_memory: saveToMemory,
-        ...(isEmailContext
+        ...(isEmailConversation
           ? {}
-          : { scope: initialScope, account_ids: initialAccountIds }),
+          : { scope: conversationScope, account_ids: conversationAccountIds }),
       });
+      setContextUsage(sent.context_usage ?? null);
+      if (!isEmailConversation && sent.referenced_messages?.length) {
+        const seen = new Set<string>();
+        const nextReferences: ChatReference[] = [];
+        for (const citation of sent.referenced_messages) {
+          if (seen.has(citation.message_id)) continue;
+          seen.add(citation.message_id);
+          nextReferences.push({
+            id: citation.message_id,
+            subject: citation.subject || "(无主题)",
+          });
+          if (nextReferences.length >= MAX_REFERENCES) break;
+        }
+        setReferences(nextReferences);
+      }
       setInput("");
       setSaveToMemory(false);
       const [detail, conversationList, memoryList] = await Promise.all([
@@ -352,7 +501,7 @@ export function ChatDialog({
           ) : (
             <div className="chat-memory-panel">
               <p className="text-xs text-faint">
-                长期记忆会跨会话保存，并自动注入后续提问；短期记忆是当前会话最近的消息。
+                长期记忆会跨会话保存并自动注入后续提问；会话历史会按 1M token 上下文预算自动纳入。
               </p>
               <div className="chat-memory-form">
                 <textarea
@@ -424,9 +573,21 @@ export function ChatDialog({
                 ) : null}
               </div>
               <div className="chat-memory-indicators">
+                <span title="上下文预算包含系统提示、长期记忆、引用邮件/附件结果与会话历史">
+                  <Icon name="database" size={12} />
+                  上下文窗口{" "}
+                  {contextUsage
+                    ? `${contextUsage.estimated_input_tokens.toLocaleString()} / ${contextUsage.window_tokens.toLocaleString()}`
+                    : "1,000,000"}{" "}
+                  tokens
+                </span>
                 <span>
                   <Icon name="clock" size={12} />
-                  短期记忆：本会话 {active?.messages.length ?? 0} 条消息
+                  历史消息{" "}
+                  {contextUsage
+                    ? `${contextUsage.history_messages_included}/${contextUsage.history_messages_total}`
+                    : active?.messages.length ?? 0}{" "}
+                  条
                 </span>
                 <span>
                   <Icon name="sparkles" size={12} />
@@ -457,10 +618,10 @@ export function ChatDialog({
                 <strong>{isEmailContext ? "针对当前邮件开始对话" : "开始新的邮件问答"}</strong>
                 <p>
                   {isEmailContext
-                    ? "AI 会读取当前邮件内容，并结合你的长期记忆回答；在下方继续追问即可。"
+                    ? "AI 会读取当前邮件内容与手动添加的引用邮件，并结合长期记忆和完整历史回答；在下方继续追问即可。"
                     : references.length > 0
                       ? `已引用 ${references.length} 封邮件，输入问题即可开始问答（最多引用 ${MAX_REFERENCES} 封）。`
-                      : "直接输入问题：AI 会自动检索相关邮件并给出带引用的回答，支持连续追问。"}
+                      : "直接输入问题：AI 会自动检索相关邮件并给出带引用的回答，支持连续追问；也可在下方手动添加引用邮件。"}
                 </p>
               </div>
             ) : (
@@ -547,11 +708,21 @@ export function ChatDialog({
           ) : null}
 
           <div className="chat-composer">
+            <div className="chat-ref-head">
+              <span className="text-xs text-muted">
+                引用邮件 {references.length}/{MAX_REFERENCES}
+              </span>
+              <button
+                type="button"
+                className="chat-link-btn"
+                onClick={toggleReferencePicker}
+              >
+                <Icon name={pickerOpen ? "x" : "plus"} size={12} />
+                {pickerOpen ? "收起选择器" : "手动添加邮件"}
+              </button>
+            </div>
             {references.length > 0 ? (
               <div className="chat-references">
-                <span className="text-xs text-muted">
-                  引用邮件 {references.length}/{MAX_REFERENCES}:
-                </span>
                 {references.map((reference) => (
                   <span key={reference.id} className="chat-ref-chip">
                     <span className="truncate" style={{ maxWidth: 170 }}>
@@ -574,10 +745,74 @@ export function ChatDialog({
             ) : (
               <div className="text-xs text-faint">
                 {isEmailContext || active?.kind === "email"
-                  ? "当前对话已绑定邮件上下文"
-                  : "未手动引用邮件时，将自动检索相关邮件（最多 10 封）"}
+                  ? "当前对话已绑定邮件上下文，也可手动添加其他邮件作为引用"
+                  : "未手动引用邮件时，将自动检索相关邮件（最多 10 封）；也可手动添加引用邮件"}
               </div>
             )}
+            {pickerOpen ? (
+              <div className="chat-ref-picker">
+                <div className="chat-ref-picker-search">
+                  <input
+                    className="input input-sm grow"
+                    value={pickerQuery}
+                    onChange={(event) => setPickerQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void loadReferenceCandidates(pickerQuery);
+                      }
+                    }}
+                    placeholder="搜索主题、发件人或正文关键词；留空查看最近邮件"
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon="search"
+                    loading={pickerBusy}
+                    onClick={() => void loadReferenceCandidates(pickerQuery)}
+                  >
+                    搜索
+                  </Button>
+                </div>
+                {pickerError ? <div className="field-error">{pickerError}</div> : null}
+                <div className="chat-ref-results">
+                  {pickerBusy ? (
+                    <p className="text-xs text-muted">正在搜索邮件…</p>
+                  ) : pickerResults.length === 0 ? (
+                    <p className="text-xs text-muted">没有找到可引用的邮件。</p>
+                  ) : (
+                    pickerResults.map((item) => {
+                      const added = references.some(
+                        (reference) => reference.id === item.message_id,
+                      );
+                      return (
+                        <div key={item.message_id} className="chat-ref-result">
+                          <div className="grow">
+                            <div className="chat-ref-result-title">
+                              {item.subject || "(无主题)"}
+                            </div>
+                            <div className="chat-ref-result-meta">
+                              {item.from_address}
+                              {item.account_email ? ` · ${item.account_email}` : ""}
+                              {item.sent_at ? ` · ${formatDateTime(item.sent_at)}` : ""}
+                            </div>
+                            <div className="chat-ref-result-snippet">{item.snippet}</div>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant={added ? "ghost" : "secondary"}
+                            disabled={added}
+                            onClick={() => addReferenceCandidate(item)}
+                          >
+                            {added ? "已引用" : "引用"}
+                          </Button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ) : null}
             <textarea
               className="textarea chat-input"
               rows={3}

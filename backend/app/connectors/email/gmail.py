@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 from datetime import UTC, datetime
 from email.message import EmailMessage as MimeEmailMessage
 from email.utils import formataddr, make_msgid
@@ -31,6 +32,7 @@ from app.core.time import utc_now
 GMAIL_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GMAIL_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GMAIL_API_BASE = "https://gmail.googleapis.com/gmail/v1/users/me"
+logger = logging.getLogger(__name__)
 
 _LABEL_ROLES = {
     "INBOX": "inbox",
@@ -101,14 +103,20 @@ def fetch_gmail_profile(tokens: dict[str, Any]) -> dict[str, Any]:
     return response.json()
 
 
+def _decode_gmail_bytes(data: str | None) -> bytes:
+    if not data:
+        return b""
+    padded = data + "=" * (-len(data) % 4)
+    try:
+        return base64.urlsafe_b64decode(padded.encode("ascii"))
+    except Exception:
+        return b""
+
+
 def _decode_gmail_body(data: str | None) -> str:
     if not data:
         return ""
-    padded = data + "=" * (-len(data) % 4)
-    try:
-        return base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8", errors="replace")
-    except Exception:
-        return ""
+    return _decode_gmail_bytes(data).decode("utf-8", errors="replace")
 
 
 def _walk_payload(
@@ -369,9 +377,43 @@ class GmailConnector:
             )
         return folders
 
+    def fetch_message(
+        self, context: AccountContext, folder: FolderInfo, provider_message_id: str
+    ) -> RawMessage | None:
+        return self._fetch_raw_message(context, provider_message_id)
+
     def _fetch_raw_message(self, context: AccountContext, message_id: str) -> RawMessage:
         data = self._get(context, f"/messages/{message_id}", {"format": "full"})
-        return parse_gmail_message(data)
+        message = parse_gmail_message(data)
+        settings = self.settings
+        max_attachments = max(1, settings.max_attachments_per_message)
+        for attachment in message.attachments[:max_attachments]:
+            if attachment.content is not None or not attachment.provider_attachment_id:
+                continue
+            if attachment.size_bytes and attachment.size_bytes > settings.max_attachment_bytes:
+                continue
+            try:
+                payload = self._get(
+                    context,
+                    f"/messages/{message_id}/attachments/{attachment.provider_attachment_id}",
+                )
+            except (TransientError, PermanentError) as exc:
+                logger.warning(
+                    "gmail_attachment_fetch_failed",
+                    extra={
+                        "message_id": message_id,
+                        "attachment_id": attachment.provider_attachment_id,
+                        "error": str(exc)[:300],
+                    },
+                )
+                continue
+            content = _decode_gmail_bytes(str(payload.get("data") or ""))
+            if not content or len(content) > settings.max_attachment_bytes:
+                continue
+            attachment.content = content
+            if not attachment.size_bytes:
+                attachment.size_bytes = len(content)
+        return message
 
     def sync(
         self,

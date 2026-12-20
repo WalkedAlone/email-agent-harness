@@ -26,6 +26,7 @@ def run_auto_sync_cycle() -> dict[str, int]:
         "accounts_synced": 0,
         "accounts_failed": 0,
         "messages_created": 0,
+        "attachments_extracted": 0,
         "auto_triaged": 0,
         "auto_summarized": 0,
         "tasks_created": 0,
@@ -63,6 +64,7 @@ def run_auto_sync_cycle() -> dict[str, int]:
                 continue
             counts["accounts_synced"] += 1
             counts["messages_created"] += int(result.get("messages_created") or 0)
+            counts["attachments_extracted"] += int(result.get("attachments_extracted") or 0)
             counts["auto_triaged"] += int(result.get("auto_triaged") or 0)
             counts["auto_summarized"] += int(result.get("auto_summarized") or 0)
             counts["tasks_created"] += int(result.get("tasks_created") or 0)
