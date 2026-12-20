@@ -382,6 +382,19 @@ class GmailConnector:
     ) -> RawMessage | None:
         return self._fetch_raw_message(context, provider_message_id)
 
+    def watch(self, context: AccountContext, topic_name: str) -> dict[str, str]:
+        response = self._request(
+            context,
+            "POST",
+            "/watch",
+            json_body={"topicName": topic_name, "labelIds": ["INBOX"]},
+        )
+        payload = response.json()
+        return {
+            "history_id": str(payload.get("historyId") or ""),
+            "expiration": str(payload.get("expiration") or ""),
+        }
+
     def _fetch_raw_message(self, context: AccountContext, message_id: str) -> RawMessage:
         data = self._get(context, f"/messages/{message_id}", {"format": "full"})
         message = parse_gmail_message(data)

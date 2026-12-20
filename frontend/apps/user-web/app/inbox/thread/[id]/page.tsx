@@ -8,6 +8,7 @@ import {
   Callout,
   Card,
   EmptyState,
+  Field,
   Icon,
   Skeleton,
   formatBytes,
@@ -102,6 +103,16 @@ export default function ThreadDetailPage() {
   const [extractBusyId, setExtractBusyId] = useState<string | null>(null);
   const [attachmentBusyId, setAttachmentBusyId] = useState<string | null>(null);
   const [deleteBusyId, setDeleteBusyId] = useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [feedbackMessageId, setFeedbackMessageId] = useState<string | null>(null);
+  const [feedbackCategory, setFeedbackCategory] = useState<"urgent" | "normal" | "ignore">(
+    "normal",
+  );
+  const [feedbackReason, setFeedbackReason] = useState("");
+  const [feedbackNote, setFeedbackNote] = useState("");
+  const [feedbackSaveExample, setFeedbackSaveExample] = useState(true);
+  const [feedbackTeamScope, setFeedbackTeamScope] = useState(false);
+  const [feedbackSaving, setFeedbackSaving] = useState(false);
   const [chatContext, setChatContext] = useState<{
     threadId?: string;
     messageId?: string;
@@ -124,8 +135,55 @@ export default function ThreadDetailPage() {
 
   useEffect(() => {
     void load();
+    const token = getAccessToken();
+    if (token) {
+      createApiClient()
+        .me(token)
+        .then((me) => {
+          const role = typeof me.role === "string" ? me.role : "";
+          setIsAdmin(role === "admin" || role === "system_admin");
+        })
+        .catch(() => setIsAdmin(false));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadId]);
+
+  function openFeedback(item: ThreadDetail["messages"][number]) {
+    const category = item.triage_category;
+    setFeedbackMessageId(item.id);
+    setFeedbackCategory(
+      category === "urgent" || category === "ignore" ? category : "normal",
+    );
+    setFeedbackReason(item.triage_reason || "");
+    setFeedbackNote("");
+    setFeedbackSaveExample(true);
+    setFeedbackTeamScope(false);
+  }
+
+  async function submitFeedback(messageId: string) {
+    const token = getAccessToken();
+    if (!token) return;
+    setFeedbackSaving(true);
+    try {
+      await createApiClient().submitTriageFeedback(token, messageId, {
+        category: feedbackCategory,
+        reason: feedbackReason.trim() || undefined,
+        note: feedbackNote.trim() || undefined,
+        save_as_example: feedbackSaveExample,
+        scope: feedbackSaveExample && isAdmin && feedbackTeamScope ? "team" : "user",
+      });
+      toast.success(
+        "分诊分类已更新",
+        feedbackSaveExample ? "已保存为后续分诊的校准样本。" : undefined,
+      );
+      setFeedbackMessageId(null);
+      await load();
+    } catch (caught) {
+      toast.error("保存校准失败", caught instanceof Error ? caught.message : t("loadFailed"));
+    } finally {
+      setFeedbackSaving(false);
+    }
+  }
 
   useEffect(() => {
     if (!detail) return;
@@ -398,6 +456,14 @@ export default function ThreadDetailPage() {
                       variant="ghost"
                       size="sm"
                       icon="pen"
+                      onClick={() => openFeedback(item)}
+                    >
+                      纠正分类
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon="pen"
                       loading={draftBusyId === item.id}
                       onClick={() => void generateReply(item.id)}
                     >
@@ -444,6 +510,85 @@ export default function ThreadDetailPage() {
                     >
                       {item.triage_reason}
                     </Callout>
+                  </div>
+                ) : null}
+
+                {feedbackMessageId === item.id ? (
+                  <div className="triage-feedback-form">
+                    <div className="section-label">人工纠正分诊并保存校准</div>
+                    <div className="form-grid">
+                      <Field label="分类" htmlFor={`feedback-category-${item.id}`}>
+                        <select
+                          id={`feedback-category-${item.id}`}
+                          className="select"
+                          value={feedbackCategory}
+                          onChange={(event) =>
+                            setFeedbackCategory(
+                              event.target.value as "urgent" | "normal" | "ignore",
+                            )
+                          }
+                        >
+                          <option value="urgent">紧急（urgent）</option>
+                          <option value="normal">普通（normal）</option>
+                          <option value="ignore">忽略（ignore）</option>
+                        </select>
+                      </Field>
+                      <Field label="校准理由" htmlFor={`feedback-reason-${item.id}`}>
+                        <input
+                          id={`feedback-reason-${item.id}`}
+                          className="input"
+                          value={feedbackReason}
+                          onChange={(event) => setFeedbackReason(event.target.value)}
+                          placeholder="说明为什么这样判定，将写入分诊理由"
+                        />
+                      </Field>
+                    </div>
+                    <Field label="补充说明（可选）" htmlFor={`feedback-note-${item.id}`}>
+                      <input
+                        id={`feedback-note-${item.id}`}
+                        className="input"
+                        value={feedbackNote}
+                        onChange={(event) => setFeedbackNote(event.target.value)}
+                        placeholder="例如：发票类邮件默认 normal，不按 ignore 处理"
+                      />
+                    </Field>
+                    <div className="flex gap-3 wrap items-center">
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={feedbackSaveExample}
+                          onChange={(event) => setFeedbackSaveExample(event.target.checked)}
+                        />
+                        保存为校准样本，用于后续分诊
+                      </label>
+                      {feedbackSaveExample && isAdmin ? (
+                        <label className="checkbox-row">
+                          <input
+                            type="checkbox"
+                            checked={feedbackTeamScope}
+                            onChange={(event) => setFeedbackTeamScope(event.target.checked)}
+                          />
+                          作为团队级校准样本
+                        </label>
+                      ) : null}
+                    </div>
+                    <div className="flex gap-2">
+                      <Button
+                        size="sm"
+                        icon="check"
+                        loading={feedbackSaving}
+                        onClick={() => void submitFeedback(item.id)}
+                      >
+                        保存校准
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setFeedbackMessageId(null)}
+                      >
+                        取消
+                      </Button>
+                    </div>
                   </div>
                 ) : null}
 

@@ -1,10 +1,19 @@
 "use client";
 
-import { createApiClient } from "@harness/api-client";
-import { Avatar, Button, Icon, ThemeToggle, cn, type IconName } from "@harness/ui";
+import { createApiClient, type NotificationItem } from "@harness/api-client";
+import {
+  Avatar,
+  Button,
+  Icon,
+  ThemeToggle,
+  cn,
+  formatDateTime,
+  useToast,
+  type IconName,
+} from "@harness/ui";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useI18n } from "@/lib/i18n";
 import { clearTokens, getAccessToken } from "@/lib/session";
@@ -39,6 +48,7 @@ const NAV_GROUPS: Array<{ titleKey: string; items: NavItem[] }> = [
       { href: "/models", labelKey: "navModels", icon: "cpu" },
       { href: "/trash", labelKey: "navTrash", icon: "trash" },
       { href: "/usage", labelKey: "navUsage", icon: "bar-chart" },
+      { href: "/analytics", labelKey: "navAnalytics", icon: "sparkles" },
     ],
   },
 ];
@@ -54,6 +64,7 @@ const ROUTE_TITLES: Array<[string, string]> = [
   ["/models", "模型设置"],
   ["/trash", "回收站"],
   ["/usage", "用量统计"],
+  ["/analytics", "评测看板"],
 ];
 
 const AUTH_ROUTES = ["/login", "/onboarding", "/accept-invite"];
@@ -73,21 +84,175 @@ interface MeInfo {
   role?: string;
 }
 
+function notificationHref(item: NotificationItem): string {
+  if (item.resource_type === "email_thread" && item.resource_id) {
+    return `/inbox/thread/${item.resource_id}`;
+  }
+  if (item.resource_type === "email_message" && item.resource_id) {
+    return "/inbox";
+  }
+  return "/";
+}
+
 export function Nav({ children }: { children: React.ReactNode }) {
   const { locale, toggleLocale, t } = useI18n();
+  const toast = useToast();
   const router = useRouter();
   const pathname = usePathname() ?? "/";
   const [open, setOpen] = useState(false);
   const [hasToken, setHasToken] = useState(false);
   const [me, setMe] = useState<MeInfo | null>(null);
   const [quickQuery, setQuickQuery] = useState("");
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notificationOpen, setNotificationOpen] = useState(false);
+  const [browserNotifications, setBrowserNotifications] = useState(false);
+  const seenNotificationIds = useRef<Set<string> | null>(null);
   const isAuthRoute = AUTH_ROUTES.some(
     (route) => pathname === route || pathname.startsWith(`${route}/`),
   );
 
   useEffect(() => {
     setOpen(false);
+    setNotificationOpen(false);
   }, [pathname]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    setBrowserNotifications(window.localStorage.getItem("harness_browser_notifications") === "1");
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {
+        // PWA service worker is optional; browser notifications still work in-page.
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    const token = getAccessToken();
+    if (!token || isAuthRoute) {
+      setNotifications([]);
+      seenNotificationIds.current = null;
+      return;
+    }
+    let cancelled = false;
+
+    async function showBrowserNotification(item: NotificationItem) {
+      if (typeof window === "undefined" || !("Notification" in window)) return;
+      if (window.Notification.permission !== "granted") return;
+      const href = notificationHref(item);
+      try {
+        if ("serviceWorker" in navigator) {
+          const registration = await navigator.serviceWorker.ready;
+          if (registration && "showNotification" in registration) {
+            await registration.showNotification(item.title, {
+              body: item.body,
+              tag: item.id,
+              data: { url: href },
+            });
+            return;
+          }
+        }
+        new window.Notification(item.title, { body: item.body, tag: item.id });
+      } catch {
+        // Notification display is best-effort.
+      }
+    }
+
+    async function loadNotifications() {
+      const activeToken = getAccessToken();
+      if (!activeToken) return;
+      try {
+        const client = createApiClient();
+        const list = await client.notifications(activeToken, 30);
+        if (cancelled) return;
+        setNotifications(list);
+        if (seenNotificationIds.current === null) {
+          seenNotificationIds.current = new Set(list.map((item) => item.id));
+          return;
+        }
+        const seen = seenNotificationIds.current;
+        for (const item of list) {
+          if (seen.has(item.id)) continue;
+          seen.add(item.id);
+          if (
+            browserNotifications &&
+            !item.read_at &&
+            (item.title.startsWith("新邮件") || item.title.startsWith("紧急邮件"))
+          ) {
+            void showBrowserNotification(item);
+          }
+        }
+      } catch {
+        // Keep the last notification snapshot on transient errors.
+      }
+    }
+
+    void loadNotifications();
+    const timer = window.setInterval(() => {
+      void loadNotifications();
+    }, 15000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void loadNotifications();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [pathname, isAuthRoute, browserNotifications, hasToken]);
+
+  async function toggleBrowserNotifications() {
+    if (typeof window === "undefined") return;
+    if (browserNotifications) {
+      window.localStorage.removeItem("harness_browser_notifications");
+      setBrowserNotifications(false);
+      toast.success("已关闭浏览器通知");
+      return;
+    }
+    if (!("Notification" in window)) {
+      toast.warning("当前浏览器不支持系统通知", "可继续使用站内通知中心。");
+      return;
+    }
+    let permission = window.Notification.permission;
+    if (permission === "default") {
+      permission = await window.Notification.requestPermission();
+    }
+    if (permission !== "granted") {
+      toast.error("浏览器通知未授权", "请在浏览器权限设置中允许通知后重试。");
+      return;
+    }
+    window.localStorage.setItem("harness_browser_notifications", "1");
+    setBrowserNotifications(true);
+    toast.success("新邮件浏览器通知已开启", "紧急与新邮件到达时会提醒你。");
+  }
+
+  async function markNotificationRead(item: NotificationItem) {
+    if (item.read_at) return;
+    const token = getAccessToken();
+    if (!token) return;
+    try {
+      const updated = await createApiClient().markNotificationRead(token, item.id);
+      setNotifications((items) => items.map((entry) => (entry.id === item.id ? updated : entry)));
+    } catch {
+      // Ignore individual mark-read failures.
+    }
+  }
+
+  async function markAllNotificationsRead() {
+    const token = getAccessToken();
+    if (!token) return;
+    const unread = notifications.filter((item) => !item.read_at);
+    if (unread.length === 0) return;
+    const client = createApiClient();
+    await Promise.all(unread.map((item) => client.markNotificationRead(token, item.id).catch(() => item)));
+    setNotifications((items) =>
+      items.map((item) => (item.read_at ? item : { ...item, read_at: new Date().toISOString() })),
+    );
+  }
+
+  const unreadNotificationCount = notifications.filter((item) => !item.read_at).length;
 
   useEffect(() => {
     const token = getAccessToken();
@@ -237,6 +402,83 @@ export function Nav({ children }: { children: React.ReactNode }) {
             <strong>{pageTitle}</strong>
           </div>
           <div className="topbar-spacer" />
+          <div className="topbar-notify">
+            <Button
+              variant="ghost"
+              className="btn-icon notify-trigger"
+              onClick={() => setNotificationOpen((value) => !value)}
+              aria-label="通知"
+              title="通知"
+            >
+              <Icon name="bell" size={17} />
+              {unreadNotificationCount > 0 ? (
+                <span className="notify-badge">
+                  {unreadNotificationCount > 99 ? "99+" : unreadNotificationCount}
+                </span>
+              ) : null}
+            </Button>
+            {notificationOpen ? (
+              <div className="notify-panel" role="dialog" aria-label="通知中心">
+                <div className="notify-head">
+                  <strong>通知</strong>
+                  <span className="text-xs text-faint">{unreadNotificationCount} 条未读</span>
+                  <span className="grow" />
+                  <button
+                    type="button"
+                    className="chat-link-btn"
+                    onClick={() => void markAllNotificationsRead()}
+                  >
+                    全部已读
+                  </button>
+                </div>
+                <div className="notify-settings">
+                  <span className="text-xs text-muted">新邮件 / 紧急邮件浏览器通知</span>
+                  <span className="grow" />
+                  <Button
+                    size="sm"
+                    variant={browserNotifications ? "secondary" : "primary"}
+                    onClick={() => void toggleBrowserNotifications()}
+                  >
+                    {browserNotifications ? "已开启" : "开启通知"}
+                  </Button>
+                </div>
+                <div className="notify-list">
+                  {notifications.length === 0 ? (
+                    <p className="text-sm text-muted">暂无通知。</p>
+                  ) : (
+                    notifications.slice(0, 12).map((item) => (
+                      <div
+                        key={item.id}
+                        className={cn("notify-item", !item.read_at && "unread")}
+                      >
+                        <Link
+                          href={notificationHref(item)}
+                          className="notify-link"
+                          onClick={() => {
+                            setNotificationOpen(false);
+                            void markNotificationRead(item);
+                          }}
+                        >
+                          <div className="notify-title">{item.title}</div>
+                          <div className="notify-body">{item.body}</div>
+                          <div className="notify-time">{formatDateTime(item.created_at)}</div>
+                        </Link>
+                        {!item.read_at ? (
+                          <button
+                            type="button"
+                            className="chat-link-btn"
+                            onClick={() => void markNotificationRead(item)}
+                          >
+                            标为已读
+                          </button>
+                        ) : null}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
           <form className="topbar-search" onSubmit={handleQuickSearch}>
             <Icon name="search" size={15} />
             <input

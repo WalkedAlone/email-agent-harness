@@ -6,7 +6,7 @@
 >
 > P2 已支持：草稿与确认发送/Outbox（发送成功后草稿自动物理删除并保留 Outbox 记录，也支持手动删除未发送草稿）、基础规则、附件解析与本地 OCR 接入、待办/日程提取（自动解析邮件正文中的相对/绝对时间与时间段，支持软删除与恢复）、员工 BYOK、PII 脱敏、用量与配额报表。
 >
-> P4 已支持：后台定时自动同步新邮件；新入站邮件自动分诊（紧急程度）、生成线程摘要并创建待确认的待办/日程候选；搜索问答与邮件对话支持短期会话记忆、长期记忆管理、邮件/线程直接开启对话，并最多引用 10 封邮件问答。
+> P4 已支持：后台定时自动同步新邮件；新入站邮件自动分诊（紧急程度）、生成线程摘要并创建待确认的待办/日程候选；搜索问答与邮件对话支持短期会话记忆、长期记忆管理、邮件/线程直接开启对话，并最多引用 10 封邮件问答。P4 增强：分诊人工纠错与用户/团队校准样本注入；首页一键确认/忽略与到期提醒、Google Calendar 快捷添加与企业日历 iCal 导出；会话搜索/导出、批量引用、长期记忆搜索/编辑/启停/场景范围与自动标题；Gmail Pub/Sub 推送 + 站内/浏览器/PWA 新邮件通知；分诊准确率、OCR 成功率、上下文 Token 与模型费用评测看板。
 >
 > P1 已支持：Mock 演示邮箱、Gmail OAuth（同步+发信）与 Gmail 应用专用密码 IMAP/SMTP 预设、国内企业邮箱 IMAP 接入、QQ/163/126 私人邮箱预设与自定义 IMAP 接入、首次 90 天 + 增量同步、统一收件箱/线程视图、跨账号 BM25 搜索（含中文摘要）、AI 分诊/线程摘要/每日摘要/带引用搜索问答、DeepSeek/OpenAI 兼容模型网关、用量账本；前端员工端已提供邮箱账号、收件箱、线程详情、搜索问答和用量页面。
 >
@@ -216,6 +216,22 @@ Docker Compose 会默认启动本地 OCR 服务（`ocr` 容器），后端默认
 - 对话：`GET/POST /api/v1/chat/conversations`、`GET/PATCH/DELETE /api/v1/chat/conversations/{id}`、`POST /api/v1/chat/conversations/{id}/messages`
 - 长期记忆：`GET/POST /api/v1/chat/memories`、`PATCH/DELETE /api/v1/chat/memories/{id}`
 - 同步响应新增：`auto_triaged`、`auto_summarized`、`tasks_created`、`events_created`
+
+## P4 增强：校准反馈、提醒日历、对话增强、实时通知与评测看板
+
+- **分诊反馈闭环**：线程详情页每封邮件提供“纠正分类”，可人工选择 `urgent/normal/ignore`、修改中文分诊理由并保存为用户级校准样本；管理员可勾选保存为团队级校准样本。后续分诊提示词自动注入可见的启用校准样本（`HARNESS_TRIAGE_CALIBRATION_MAX_EXAMPLES=20`），支持查看与删除样本。
+- **待办与会议确认增强**：工作台“待确认事项”支持一键确认/忽略待办与日程候选；新增到期提醒（`GET /api/v1/extractions/reminders`，默认未来 48 小时 + 最近 7 天逾期，标记逾期/24 小时内即将到期）；已确认日程提供“添加到 Google Calendar”预填链接，企业日历继续支持 iCal（`.ics`）导出。
+- **对话增强**：历史会话支持标题/消息全文搜索；会话可导出 Markdown 或 JSON；手动引用邮件支持勾选批量添加；长期记忆支持搜索、编辑、启用/停用与场景范围（全局/搜索问答/邮件对话），仅启用且匹配当前场景的记忆会注入提示词；搜索对话首次提问自动生成标题。
+- **实时收信与通知**：Gmail 账号可调用 `POST /api/v1/email/accounts/{id}/watch` 开启 Gmail API watch 并绑定 Google Pub/Sub 主题；Pub/Sub push 推送至 `/api/v1/email/webhooks/gmail?token=...` 后在后台同步对应邮箱。新入站非忽略邮件会创建站内通知（紧急邮件前缀“紧急邮件：”，其余“新邮件：”），顶栏通知中心轮询展示并可标记已读；支持开启浏览器系统通知与 PWA（`/manifest.webmanifest`、`/sw.js`）。IMAP 邮箱目前仍使用后台定时轮询（未实现 IMAP IDLE），可通过缩短 `HARNESS_AUTO_SYNC_INTERVAL_SECONDS` 提高实时性。
+- **评测与用量看板**：新增员工端 `/analytics` 页面与 `GET /api/v1/analytics/overview`，汇总分诊校准准确率/人工纠正次数/分类分布、OCR 成功率与附件状态、对话平均/最大上下文 Token/截断次数、本月调用次数/Token/预估费用及按任务/模型明细。
+
+### P4 增强新增主要接口
+
+- 分诊校准：`PUT /api/v1/email/messages/{id}/triage`、`GET /api/v1/email/triage/examples`、`DELETE /api/v1/email/triage/examples/{id}`
+- 提醒与日历：`GET /api/v1/extractions/reminders?within_hours=48`；抽取事件响应新增 `google_calendar_url`
+- 对话增强：`GET /api/v1/chat/conversations?q=...`、`GET /api/v1/chat/conversations/{id}/export?format=markdown|json`；长期记忆新增 `enabled`、`scope`（`global/search/email`）
+- 实时通知：`POST /api/v1/email/accounts/{id}/watch`、`POST /api/v1/email/webhooks/gmail?token=...`；`GET /api/v1/notifications`、`POST /api/v1/notifications/{id}/read`
+- 评测看板：`GET /api/v1/analytics/overview`
 
 ## P1 已实现能力（邮箱接入与只读 AI）
 

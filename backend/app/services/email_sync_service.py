@@ -21,6 +21,7 @@ from app.connectors.email.base import (
 from app.connectors.email.factory import account_context, build_connector, encrypt_credentials
 from app.core.config import get_settings
 from app.core.exceptions import AppError
+from app.core.text import clean_text
 from app.core.time import ensure_utc, utc_now
 from app.models.email import (
     Attachment,
@@ -282,6 +283,44 @@ def _auto_extract_attachments(
     return extracted
 
 
+def _create_new_mail_notifications(
+    db: Session, user: User, created_inbox: list[tuple[str, float]]
+) -> int:
+    settings = get_settings()
+    if not settings.new_mail_notifications_enabled or not created_inbox:
+        return 0
+
+    from app.models.p2 import Notification
+
+    created = 0
+    for message_id, _sent_ts in created_inbox:
+        message = db.get(EmailMessage, message_id)
+        if message is None:
+            continue
+        category = (message.triage_category or "").lower()
+        if category == "ignore":
+            continue
+        prefix = "紧急邮件" if category == "urgent" else "新邮件"
+        subject = (message.subject or "(无主题)").strip()
+        sender = message.from_name or message.from_address or "未知发件人"
+        reason = f" · {message.triage_reason}" if message.triage_reason else ""
+        snippet = clean_text(message.snippet or message.body_text)
+        body = f"{sender} · {snippet}{reason}"[:2000]
+        db.add(
+            Notification(
+                user_id=user.id,
+                title=f"{prefix}：{subject}"[:500],
+                body=body,
+                resource_type="email_thread" if message.thread_id else "email_message",
+                resource_id=message.thread_id or message.id,
+            )
+        )
+        created += 1
+    if created:
+        db.commit()
+    return created
+
+
 def refresh_attachment_content(
     db: Session, user: User, attachment_id: str
 ) -> Attachment | None:
@@ -439,6 +478,7 @@ def sync_account(
         "auto_summarized": 0,
         "tasks_created": 0,
         "events_created": 0,
+        "notifications_created": 0,
     }
     created_inbox: list[tuple[str, float]] = []
     current_cursor: SyncCursor | None = None
@@ -532,6 +572,9 @@ def sync_account(
             db, user, account.id, created_inbox
         )
         counts.update(_auto_analyze_new_messages(db, user, created_inbox))
+        counts["notifications_created"] = _create_new_mail_notifications(
+            db, user, created_inbox
+        )
         record_audit(
             db,
             "email.account_synced",

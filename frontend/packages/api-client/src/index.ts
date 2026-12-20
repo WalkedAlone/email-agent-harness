@@ -134,6 +134,7 @@ export interface SyncResult {
   auto_summarized?: number;
   tasks_created?: number;
   events_created?: number;
+  notifications_created?: number;
   status: string;
   last_sync_at: string | null;
 }
@@ -192,6 +193,29 @@ export interface TriageResult {
   usage: ModelUsage | null;
 }
 
+export interface TriageExample {
+  id: string;
+  scope: string;
+  subject: string;
+  body_excerpt: string;
+  model_category: string | null;
+  category: string;
+  reason: string;
+  note: string;
+  enabled: boolean;
+  message_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TriageFeedbackResult {
+  message_id: string;
+  category: string;
+  reason: string;
+  confidence: number | null;
+  example: TriageExample | null;
+}
+
 export interface ThreadSummaryResult {
   thread_id: string;
   summary: string;
@@ -235,6 +259,8 @@ export interface ChatMemory {
   id: string;
   content: string;
   kind: string;
+  enabled: boolean;
+  scope: string;
   source_conversation_id: string | null;
   created_at: string;
   updated_at: string;
@@ -272,6 +298,53 @@ export interface DigestResult {
   message_count: number;
   model: string | null;
   usage: ModelUsage | null;
+}
+
+export interface NotificationItem {
+  id: string;
+  title: string;
+  body: string;
+  resource_type: string | null;
+  resource_id: string | null;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface TriageAnalytics {
+  total_triaged: number;
+  by_category: Record<string, number>;
+  reviewed: number;
+  corrections: number;
+  model_accuracy_pct: number | null;
+  calibration_examples: number;
+}
+
+export interface OcrAnalytics {
+  total_attachments: number;
+  by_status: Record<string, number>;
+  success_rate_pct: number | null;
+}
+
+export interface ChatAnalytics {
+  conversations: number;
+  messages: number;
+  assistant_messages: number;
+  context_window_tokens: number;
+  context_samples: number;
+  avg_estimated_input_tokens: number;
+  max_estimated_input_tokens: number;
+  avg_context_utilization_pct: number;
+  truncated_contexts: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
+export interface AnalyticsOverview {
+  generated_at: string;
+  triage: TriageAnalytics;
+  ocr: OcrAnalytics;
+  chat: ChatAnalytics;
+  usage: UsageSummary;
 }
 
 export interface UsageSummary {
@@ -377,12 +450,33 @@ export interface ExtractedEvent {
   location: string | null;
   attendees: string[];
   meeting_url: string | null;
+  google_calendar_url?: string | null;
   confidence: number | null;
   status: string;
   source: string;
   created_at: string;
   updated_at: string;
   deleted_at?: string | null;
+}
+
+export interface ReminderItem {
+  kind: string;
+  id: string;
+  title: string;
+  description: string;
+  when: string | null;
+  urgency: string;
+  hours_until: number | null;
+  message_id: string | null;
+  account_id: string | null;
+  google_calendar_url?: string | null;
+}
+
+export interface ReminderList {
+  within_hours: number;
+  overdue: number;
+  due_soon: number;
+  items: ReminderItem[];
 }
 
 export interface ModelCredential {
@@ -869,6 +963,32 @@ export class ApiClient {
     return this.post(`/api/v1/email/messages/${messageId}/triage`, undefined, token);
   }
 
+  submitTriageFeedback(
+    token: string,
+    messageId: string,
+    body: {
+      category: "urgent" | "normal" | "ignore";
+      reason?: string;
+      note?: string;
+      save_as_example?: boolean;
+      scope?: "user" | "team";
+    },
+  ): Promise<TriageFeedbackResult> {
+    return this.request(`/api/v1/email/messages/${messageId}/triage`, {
+      method: "PUT",
+      headers: this.authHeaders(token),
+      body: JSON.stringify(body),
+    });
+  }
+
+  triageExamples(token: string): Promise<TriageExample[]> {
+    return this.get("/api/v1/email/triage/examples", token);
+  }
+
+  deleteTriageExample(token: string, exampleId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/email/triage/examples/${exampleId}`, token);
+  }
+
   summarizeThread(token: string, threadId: string): Promise<ThreadSummaryResult> {
     return this.post(`/api/v1/email/threads/${threadId}/summary`, undefined, token);
   }
@@ -877,8 +997,8 @@ export class ApiClient {
     return this.post("/api/v1/email/digest", body, token);
   }
 
-  chatConversations(token: string): Promise<ChatConversation[]> {
-    return this.get("/api/v1/chat/conversations", token);
+  chatConversations(token: string, q?: string): Promise<ChatConversation[]> {
+    return this.get(`/api/v1/chat/conversations${queryString({ q })}`, token);
   }
 
   createChatConversation(
@@ -911,6 +1031,19 @@ export class ApiClient {
     return this.delete(`/api/v1/chat/conversations/${conversationId}`, token);
   }
 
+  async exportChatConversation(
+    token: string,
+    conversationId: string,
+    format: "markdown" | "json" = "markdown",
+  ): Promise<string> {
+    const response = await fetch(
+      `${this.baseUrl}/api/v1/chat/conversations/${conversationId}/export?format=${format}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!response.ok) throw new Error(`Request failed: ${response.status}`);
+    return response.text();
+  }
+
   sendChatMessage(
     token: string,
     conversationId: string,
@@ -931,7 +1064,13 @@ export class ApiClient {
 
   createChatMemory(
     token: string,
-    body: { content: string; kind?: string; source_conversation_id?: string },
+    body: {
+      content: string;
+      kind?: string;
+      enabled?: boolean;
+      scope?: string;
+      source_conversation_id?: string;
+    },
   ): Promise<ChatMemory> {
     return this.post("/api/v1/chat/memories", body, token);
   }
@@ -939,7 +1078,7 @@ export class ApiClient {
   updateChatMemory(
     token: string,
     memoryId: string,
-    body: { content?: string; kind?: string },
+    body: { content?: string; kind?: string; enabled?: boolean; scope?: string },
   ): Promise<ChatMemory> {
     return this.patch(`/api/v1/chat/memories/${memoryId}`, body, token);
   }
@@ -954,6 +1093,29 @@ export class ApiClient {
 
   usageReport(token: string): Promise<Record<string, unknown>> {
     return this.get("/api/v1/usage/report", token);
+  }
+
+  analyticsOverview(token: string): Promise<AnalyticsOverview> {
+    return this.get("/api/v1/analytics/overview", token);
+  }
+
+  notifications(token: string, limit = 30): Promise<NotificationItem[]> {
+    return this.get(`/api/v1/notifications${queryString({ limit })}`, token);
+  }
+
+  markNotificationRead(token: string, notificationId: string): Promise<NotificationItem> {
+    return this.post(`/api/v1/notifications/${notificationId}/read`, undefined, token);
+  }
+
+  extractionReminders(token: string, withinHours = 48): Promise<ReminderList> {
+    return this.get(`/api/v1/extractions/reminders${queryString({ within_hours: withinHours })}`, token);
+  }
+
+  configureGmailWatch(
+    token: string,
+    accountId: string,
+  ): Promise<{ account_id: string; topic: string; history_id: string; expiration: string }> {
+    return this.post(`/api/v1/email/accounts/${accountId}/watch`, undefined, token);
   }
 
   drafts(

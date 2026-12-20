@@ -34,6 +34,9 @@ def sanitize_provider_config(config: dict[str, Any] | None) -> dict[str, Any]:
         "smtp_ssl",
         "auth_mode",
         "idle",
+        "gmail_pubsub_topic",
+        "gmail_watch_history_id",
+        "gmail_watch_expiration",
     }
     return {key: value for key, value in config.items() if key in allowed}
 
@@ -306,6 +309,53 @@ def upsert_gmail_account(
     )
     db.commit()
     return account
+
+
+def configure_gmail_watch(db: Session, user: User, account_id: str) -> dict[str, str]:
+    from app.connectors.email.factory import account_context, build_connector
+
+    settings = get_settings()
+    account = get_owned_account(db, user, account_id)
+    if account.provider != "gmail":
+        raise AppError(
+            "gmail_only_feature",
+            "Gmail Pub/Sub watch is only available for Gmail OAuth accounts.",
+            status_code=400,
+        )
+    if not settings.gmail_pubsub_topic:
+        raise AppError(
+            "gmail_pubsub_not_configured",
+            "Set HARNESS_GMAIL_PUBSUB_TOPIC before enabling Gmail push notifications.",
+            status_code=400,
+        )
+    connector = build_connector(account)
+    context = account_context(account)
+    original_credentials = dict(context.credentials)
+    try:
+        watch = connector.watch(context, settings.gmail_pubsub_topic)  # type: ignore[attr-defined]
+    finally:
+        if context.credentials != original_credentials:
+            account.credentials_encrypted = encrypt_credentials(context.credentials)
+    config = dict(account.provider_config or {})
+    config["gmail_pubsub_topic"] = settings.gmail_pubsub_topic
+    config["gmail_watch_history_id"] = watch.get("history_id", "")
+    config["gmail_watch_expiration"] = watch.get("expiration", "")
+    account.provider_config = config
+    record_audit(
+        db,
+        "email.gmail_watch_configured",
+        actor=user,
+        resource_type="email_account",
+        resource_id=account.id,
+        details={"topic": settings.gmail_pubsub_topic, "history_id": watch.get("history_id", "")},
+    )
+    db.commit()
+    return {
+        "account_id": account.id,
+        "topic": settings.gmail_pubsub_topic,
+        "history_id": watch.get("history_id", ""),
+        "expiration": watch.get("expiration", ""),
+    }
 
 
 def update_account(

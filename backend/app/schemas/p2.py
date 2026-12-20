@@ -187,12 +187,33 @@ class ExtractedEventResponse(BaseModel):
     location: str | None = None
     attendees: list[str] = []
     meeting_url: str | None = None
+    google_calendar_url: str | None = None
     confidence: float | None = None
     status: str
     source: str
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
+
+
+class ReminderItemResponse(BaseModel):
+    kind: str
+    id: str
+    title: str
+    description: str = ""
+    when: datetime | None = None
+    urgency: str
+    hours_until: float | None = None
+    message_id: str | None = None
+    account_id: str | None = None
+    google_calendar_url: str | None = None
+
+
+class ReminderListResponse(BaseModel):
+    within_hours: int
+    overdue: int = 0
+    due_soon: int = 0
+    items: list[ReminderItemResponse] = []
 
 
 class ExtractionListResponse(BaseModel):

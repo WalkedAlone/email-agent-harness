@@ -1,0 +1,19 @@
+{
+  "name": "Harness 企业邮件智能体",
+  "short_name": "Harness",
+  "description": "统一多邮箱、可溯源 AI 问答、新邮件提醒与任务自动化工作台",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#1f6feb",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

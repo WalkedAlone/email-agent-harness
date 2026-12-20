@@ -198,6 +198,22 @@ export default function AccountsPage() {
     }
   }
 
+  async function enableGmailWatch(accountId: string) {
+    const token = getAccessToken();
+    if (!token) return;
+    setBusyId(accountId);
+    try {
+      const result = await createApiClient().configureGmailWatch(token, accountId);
+      toast.success("Gmail 实时推送已开启", `Pub/Sub 主题：${result.topic}`);
+      await load();
+    } catch (caught) {
+      const detail = caught instanceof Error ? caught.message : t("loadFailed");
+      toast.error("开启实时推送失败", detail);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function updateAccount(accountId: string, body: Record<string, unknown>) {
     const token = getAccessToken();
     if (!token) return;
@@ -346,6 +362,12 @@ export default function AccountsPage() {
                       {imapHostValue}
                     </div>
                   ) : null}
+                  {typeof config.gmail_watch_expiration === "string" && config.gmail_watch_expiration ? (
+                    <div className="flex gap-2 items-center">
+                      <Icon name="zap" size={13} />
+                      Gmail 实时推送已配置
+                    </div>
+                  ) : null}
                 </div>
 
                 {account.sync_error ? (
@@ -379,6 +401,17 @@ export default function AccountsPage() {
                       onClick={() => void updateAccount(account.id, { is_default_send: true })}
                     >
                       设为默认发件
+                    </Button>
+                  ) : null}
+                  {account.provider === "gmail" ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      icon="zap"
+                      loading={busyId === account.id}
+                      onClick={() => void enableGmailWatch(account.id)}
+                    >
+                      开启实时推送
                     </Button>
                   ) : null}
                   {gmailNeedsReauth(account) ? (

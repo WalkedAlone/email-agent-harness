@@ -11,6 +11,7 @@ from app.schemas.email import Citation, ModelUsageResponse, SearchScope
 
 ChatKind = Literal["search", "email"]
 MemoryKind = Literal["fact", "preference", "instruction"]
+MemoryScope = Literal["global", "search", "email"]
 
 
 class ChatConversationCreateRequest(BaseModel):
@@ -79,18 +80,24 @@ class ChatSendResponse(BaseModel):
 class ChatMemoryCreateRequest(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
     kind: MemoryKind = "fact"
+    enabled: bool = True
+    scope: MemoryScope = "global"
     source_conversation_id: str | None = None
 
 
 class ChatMemoryUpdateRequest(BaseModel):
     content: str | None = Field(default=None, min_length=1, max_length=4000)
     kind: MemoryKind | None = None
+    enabled: bool | None = None
+    scope: MemoryScope | None = None
 
 
 class ChatMemoryResponse(BaseModel):
     id: str
     content: str
     kind: str
+    enabled: bool = True
+    scope: str = "global"
     source_conversation_id: str | None = None
     created_at: datetime
     updated_at: datetime

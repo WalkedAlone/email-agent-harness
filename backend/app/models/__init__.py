@@ -25,6 +25,7 @@ from app.models.p2 import (
 )
 from app.models.p3 import DataTombstone, DeletionJob, LegalHold
 from app.models.system import SystemSetting
+from app.models.triage import TriageExample
 from app.models.usage import UsageLedger
 from app.models.user import User
 
@@ -55,6 +56,7 @@ __all__ = [
     "RuleRun",
     "SyncCursor",
     "SystemSetting",
+    "TriageExample",
     "UsageLedger",
     "User",
     "UserModelSetting",

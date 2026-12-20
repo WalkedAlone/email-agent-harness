@@ -273,7 +273,7 @@ export default function TasksPage() {
       <PageHeader
         icon="check-square"
         title="待办与日程"
-        description="自动从邮件中提取待办与日程及其时间，支持确认、删除、恢复与导出 iCal 文件。"
+        description="自动从邮件中提取待办与日程及其时间，支持确认、到期提醒、添加到 Google Calendar 与导出 iCal 文件供企业日历导入。"
         actions={
           <>
             <Button variant="secondary" icon="refresh" loading={loading} onClick={() => void load()}>
@@ -507,6 +507,17 @@ export default function TasksPage() {
                       >
                         忽略
                       </Button>
+                      {event.status === "confirmed" && event.google_calendar_url ? (
+                        <a
+                          className="btn btn-secondary btn-sm"
+                          href={event.google_calendar_url}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <Icon name="calendar" size={14} />
+                          添加到 Google Calendar
+                        </a>
+                      ) : null}
                       <Button
                         size="sm"
                         variant="danger-soft"

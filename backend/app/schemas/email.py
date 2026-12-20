@@ -64,6 +64,13 @@ class GmailOAuthStartResponse(BaseModel):
     state: str
 
 
+class GmailWatchResponse(BaseModel):
+    account_id: str
+    topic: str
+    history_id: str
+    expiration: str
+
+
 class FolderResponse(BaseModel):
     id: str
     account_id: str
@@ -166,6 +173,7 @@ class SyncResponse(BaseModel):
     auto_summarized: int = 0
     tasks_created: int = 0
     events_created: int = 0
+    notifications_created: int = 0
     status: str
     last_sync_at: datetime | None = None
 
@@ -229,6 +237,7 @@ class ModelUsageResponse(BaseModel):
     output_tokens: int = 0
     total_tokens: int = 0
     cached_tokens: int = 0
+    context_usage: dict[str, Any] | None = None
 
 
 class AskResponse(BaseModel):
@@ -246,6 +255,37 @@ class TriageResponse(BaseModel):
     confidence: float | None = None
     model: str | None = None
     usage: ModelUsageResponse | None = None
+
+
+class TriageFeedbackRequest(BaseModel):
+    category: Literal["urgent", "normal", "ignore"]
+    reason: str | None = Field(default=None, max_length=1000)
+    note: str | None = Field(default=None, max_length=1000)
+    save_as_example: bool = True
+    scope: Literal["user", "team"] = "user"
+
+
+class TriageExampleResponse(BaseModel):
+    id: str
+    scope: str
+    subject: str
+    body_excerpt: str
+    model_category: str | None = None
+    category: str
+    reason: str
+    note: str = ""
+    enabled: bool = True
+    message_id: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class TriageFeedbackResponse(BaseModel):
+    message_id: str
+    category: str
+    reason: str
+    confidence: float | None = None
+    example: TriageExampleResponse | None = None
 
 
 class ThreadSummaryResponse(BaseModel):

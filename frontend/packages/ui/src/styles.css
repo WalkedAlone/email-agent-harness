@@ -3645,3 +3645,224 @@ details.attachment-details .attachment-text {
     max-width: 96%;
   }
 }
+
+/* --------------------------------------------------------------------------
+   P4 follow-ups: triage feedback, reminders, notifications, analytics
+   -------------------------------------------------------------------------- */
+
+.triage-feedback-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 14px;
+  border: 1px dashed var(--primary-border);
+  border-radius: 12px;
+  background: var(--surface-2);
+}
+
+.reminder-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.reminder-title {
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.chat-conversation-search,
+.chat-memory-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-faint);
+}
+
+.chat-conversation-search {
+  padding: 8px 10px 0;
+}
+
+.chat-memory-search {
+  padding: 0;
+}
+
+.chat-conversation-search .input,
+.chat-memory-search .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-memory-item.disabled {
+  opacity: 0.62;
+}
+
+.chat-memory-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+.chat-ref-picker-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.chat-ref-result input[type="checkbox"] {
+  flex-shrink: 0;
+  accent-color: var(--primary);
+}
+
+.topbar-notify {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.notify-trigger {
+  position: relative;
+}
+
+.notify-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+.notify-panel {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  z-index: 60;
+  width: min(380px, calc(100vw - 24px));
+  max-height: min(520px, 75vh);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.22);
+}
+
+.notify-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.notify-settings {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.notify-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.notify-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.notify-item.unread {
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
+}
+
+.notify-item > .chat-link-btn {
+  align-self: flex-end;
+}
+
+.notify-link {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.notify-title {
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.notify-body {
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.notify-time {
+  margin-top: 2px;
+  color: var(--fg-faint);
+  font-size: 11px;
+}
+
+.metric-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.metric-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px dashed var(--border);
+  color: var(--fg-muted);
+  font-size: 13px;
+}
+
+.metric-row:last-child {
+  border-bottom: 0;
+}
+
+.metric-row strong {
+  color: var(--fg);
+  font-weight: 600;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

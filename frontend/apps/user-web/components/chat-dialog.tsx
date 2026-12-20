@@ -75,6 +75,12 @@ function memoryKindLabel(kind: string): string {
   return "事实";
 }
 
+function memoryScopeLabel(scope: string): string {
+  if (scope === "search") return "搜索问答";
+  if (scope === "email") return "邮件对话";
+  return "全局";
+}
+
 export function ChatDialog({
   open,
   onClose,
@@ -89,8 +95,16 @@ export function ChatDialog({
   const toast = useToast();
   const confirm = useConfirm();
   const [conversations, setConversations] = useState<ChatConversation[]>([]);
+  const [conversationQuery, setConversationQuery] = useState("");
   const [active, setActive] = useState<ChatConversationDetail | null>(null);
   const [memories, setMemories] = useState<ChatMemory[]>([]);
+  const [memorySearch, setMemorySearch] = useState("");
+  const [memoryCreateScope, setMemoryCreateScope] = useState("global");
+  const [editingMemoryId, setEditingMemoryId] = useState<string | null>(null);
+  const [editMemoryContent, setEditMemoryContent] = useState("");
+  const [editMemoryKind, setEditMemoryKind] = useState("fact");
+  const [editMemoryScope, setEditMemoryScope] = useState("global");
+  const [memoryUpdateBusy, setMemoryUpdateBusy] = useState(false);
   const [loadingList, setLoadingList] = useState(false);
   const [loadingActive, setLoadingActive] = useState(false);
   const [sending, setSending] = useState(false);
@@ -101,6 +115,7 @@ export function ChatDialog({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const [pickerResults, setPickerResults] = useState<ReferenceCandidate[]>([]);
+  const [pickerSelected, setPickerSelected] = useState<string[]>([]);
   const [pickerBusy, setPickerBusy] = useState(false);
   const [pickerError, setPickerError] = useState("");
   const [sideTab, setSideTab] = useState<"conversations" | "memories">("conversations");
@@ -123,6 +138,7 @@ export function ChatDialog({
     setPickerOpen(false);
     setPickerQuery("");
     setPickerResults([]);
+    setPickerSelected([]);
     setPickerError("");
     setActive(null);
     const token = requireAccessToken();
@@ -159,12 +175,27 @@ export function ChatDialog({
     endRef.current?.scrollIntoView({ block: "end" });
   }, [open, active?.messages.length, sending]);
 
+  useEffect(() => {
+    if (!open) return;
+    const token = getAccessToken();
+    if (!token) return;
+    const timer = window.setTimeout(() => {
+      createApiClient()
+        .chatConversations(token, conversationQuery.trim() || undefined)
+        .then(setConversations)
+        .catch(() => {
+          // Keep the existing list if search fails transiently.
+        });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [conversationQuery, open]);
+
   async function refreshSidebar() {
     const token = getAccessToken();
     if (!token) return;
     const client = createApiClient();
     const [conversationList, memoryList] = await Promise.all([
-      client.chatConversations(token),
+      client.chatConversations(token, conversationQuery.trim() || undefined),
       client.chatMemories(token),
     ]);
     setConversations(conversationList);
@@ -200,6 +231,7 @@ export function ChatDialog({
     setPickerOpen(false);
     setPickerQuery("");
     setPickerResults([]);
+    setPickerSelected([]);
     setPickerError("");
     setSideTab("conversations");
   }
@@ -232,6 +264,8 @@ export function ChatDialog({
       await createApiClient().createChatMemory(token, {
         content: memoryInput.trim(),
         kind: memoryKind,
+        enabled: true,
+        scope: memoryCreateScope,
       });
       setMemoryInput("");
       await refreshSidebar();
@@ -240,6 +274,68 @@ export function ChatDialog({
       toast.error("保存失败", caught instanceof Error ? caught.message : undefined);
     } finally {
       setMemoryBusy(false);
+    }
+  }
+
+  async function updateMemoryItem(
+    memory: ChatMemory,
+    body: { content?: string; kind?: string; enabled?: boolean; scope?: string },
+    successMessage?: string,
+  ) {
+    const token = getAccessToken();
+    if (!token) return;
+    setMemoryUpdateBusy(true);
+    try {
+      const updated = await createApiClient().updateChatMemory(token, memory.id, body);
+      setMemories((items) => items.map((item) => (item.id === memory.id ? updated : item)));
+      if (successMessage) toast.success(successMessage);
+    } catch (caught) {
+      toast.error("更新长期记忆失败", caught instanceof Error ? caught.message : undefined);
+    } finally {
+      setMemoryUpdateBusy(false);
+    }
+  }
+
+  function startEditMemory(memory: ChatMemory) {
+    setEditingMemoryId(memory.id);
+    setEditMemoryContent(memory.content);
+    setEditMemoryKind(memory.kind);
+    setEditMemoryScope(memory.scope || "global");
+  }
+
+  async function saveMemoryEdit(memory: ChatMemory) {
+    if (!editMemoryContent.trim()) return;
+    await updateMemoryItem(
+      memory,
+      {
+        content: editMemoryContent.trim(),
+        kind: editMemoryKind,
+        scope: editMemoryScope,
+      },
+      "长期记忆已更新",
+    );
+    setEditingMemoryId(null);
+  }
+
+  async function exportActiveConversation(format: "markdown" | "json" = "markdown") {
+    const token = getAccessToken();
+    if (!token || !active) return;
+    try {
+      const content = await createApiClient().exportChatConversation(token, active.id, format);
+      const blob = new Blob([content], {
+        type: format === "json" ? "application/json;charset=utf-8" : "text/markdown;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `conversation-${active.id.slice(0, 8)}.${format === "json" ? "json" : "md"}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast.success("对话已导出");
+    } catch (caught) {
+      toast.error("导出对话失败", caught instanceof Error ? caught.message : undefined);
     }
   }
 
@@ -285,11 +381,42 @@ export function ChatDialog({
     });
   }
 
+  function togglePickerSelection(messageId: string) {
+    setPickerSelected((current) =>
+      current.includes(messageId)
+        ? current.filter((item) => item !== messageId)
+        : [...current, messageId],
+    );
+  }
+
+  function addSelectedReferences() {
+    const selected = pickerResults.filter((item) => pickerSelected.includes(item.message_id));
+    if (selected.length === 0) return;
+    setReferences((current) => {
+      const next = [...current];
+      let skipped = 0;
+      for (const item of selected) {
+        if (next.some((reference) => reference.id === item.message_id)) continue;
+        if (next.length >= MAX_REFERENCES) {
+          skipped += 1;
+          continue;
+        }
+        next.push({ id: item.message_id, subject: item.subject || "(无主题)" });
+      }
+      if (skipped > 0) {
+        toast.warning(`最多引用 ${MAX_REFERENCES} 封邮件`, `已跳过 ${skipped} 封超出上限的邮件。`);
+      }
+      return next;
+    });
+    setPickerSelected([]);
+  }
+
   async function loadReferenceCandidates(queryText: string) {
     const token = getAccessToken();
     if (!token) return;
     setPickerBusy(true);
     setPickerError("");
+    setPickerSelected([]);
     try {
       const client = createApiClient();
       const queryValue = queryText.trim();
@@ -403,7 +530,7 @@ export function ChatDialog({
       setSaveToMemory(false);
       const [detail, conversationList, memoryList] = await Promise.all([
         client.chatConversation(token, conversationId),
-        client.chatConversations(token),
+        client.chatConversations(token, conversationQuery.trim() || undefined),
         client.chatMemories(token),
       ]);
       setActive(detail);
@@ -417,6 +544,17 @@ export function ChatDialog({
       setSending(false);
     }
   }
+
+  const filteredMemories = memories.filter((memory) => {
+    const query = memorySearch.trim().toLowerCase();
+    if (!query) return true;
+    return (
+      memory.content.toLowerCase().includes(query) ||
+      memory.scope.toLowerCase().includes(query) ||
+      memory.kind.toLowerCase().includes(query)
+    );
+  });
+  const enabledMemoryCount = memories.filter((memory) => memory.enabled).length;
 
   if (!open) return null;
 
@@ -458,7 +596,18 @@ export function ChatDialog({
             </button>
           </div>
           {sideTab === "conversations" ? (
-            <div className="chat-conversation-list">
+            <>
+              <div className="chat-conversation-search">
+                <Icon name="search" size={13} />
+                <input
+                  className="input input-sm"
+                  value={conversationQuery}
+                  onChange={(event) => setConversationQuery(event.target.value)}
+                  placeholder="搜索历史会话内容或标题…"
+                  aria-label="搜索历史会话"
+                />
+              </div>
+              <div className="chat-conversation-list">
               {loadingList ? (
                 <p className="text-sm text-muted">加载中…</p>
               ) : conversations.length === 0 ? (
@@ -497,12 +646,23 @@ export function ChatDialog({
                   </div>
                 ))
               )}
-            </div>
+              </div>
+            </>
           ) : (
             <div className="chat-memory-panel">
               <p className="text-xs text-faint">
-                长期记忆会跨会话保存并自动注入后续提问；会话历史会按 1M token 上下文预算自动纳入。
+                长期记忆会跨会话保存并自动注入后续提问；可按“全局 / 搜索问答 / 邮件对话”场景启用，会话历史会按 1M token 上下文预算自动纳入。
               </p>
+              <div className="chat-memory-search">
+                <Icon name="search" size={13} />
+                <input
+                  className="input input-sm"
+                  value={memorySearch}
+                  onChange={(event) => setMemorySearch(event.target.value)}
+                  placeholder="搜索长期记忆…"
+                  aria-label="搜索长期记忆"
+                />
+              </div>
               <div className="chat-memory-form">
                 <textarea
                   className="textarea"
@@ -511,7 +671,7 @@ export function ChatDialog({
                   onChange={(event) => setMemoryInput(event.target.value)}
                   placeholder="例如：以后都用中文简洁回复；我负责华东区续约…"
                 />
-                <div className="flex gap-2 items-center">
+                <div className="flex gap-2 items-center wrap">
                   <select
                     className="select select-sm"
                     value={memoryKind}
@@ -521,6 +681,16 @@ export function ChatDialog({
                     <option value="fact">事实</option>
                     <option value="preference">偏好</option>
                     <option value="instruction">指令</option>
+                  </select>
+                  <select
+                    className="select select-sm"
+                    value={memoryCreateScope}
+                    onChange={(event) => setMemoryCreateScope(event.target.value)}
+                    aria-label="记忆场景"
+                  >
+                    <option value="global">全局</option>
+                    <option value="search">搜索问答</option>
+                    <option value="email">邮件对话</option>
                   </select>
                   <Button
                     size="sm"
@@ -534,17 +704,54 @@ export function ChatDialog({
                 </div>
               </div>
               <div className="chat-memory-list">
-                {memories.length === 0 ? (
-                  <p className="text-sm text-muted">暂无长期记忆。</p>
+                {filteredMemories.length === 0 ? (
+                  <p className="text-sm text-muted">
+                    {memories.length === 0 ? "暂无长期记忆。" : "没有匹配的长期记忆。"}
+                  </p>
                 ) : (
-                  memories.map((memory) => (
-                    <div key={memory.id} className="chat-memory-item">
-                      <div className="flex gap-2 items-center">
+                  filteredMemories.map((memory) => (
+                    <div
+                      key={memory.id}
+                      className={cn("chat-memory-item", !memory.enabled && "disabled")}
+                    >
+                      <div className="flex gap-2 items-center wrap">
                         <Badge tone="neutral">{memoryKindLabel(memory.kind)}</Badge>
-                        <span className="text-xs text-faint">
-                          {formatDateTime(memory.updated_at)}
-                        </span>
+                        <Badge tone={memory.scope === "global" ? "neutral" : "info"}>
+                          {memoryScopeLabel(memory.scope)}
+                        </Badge>
+                        <label className="checkbox-row text-xs">
+                          <input
+                            type="checkbox"
+                            checked={memory.enabled}
+                            onChange={() =>
+                              void updateMemoryItem(memory, {
+                                enabled: !memory.enabled,
+                              })
+                            }
+                          />
+                          启用
+                        </label>
                         <span className="grow" />
+                        <select
+                          className="select select-sm"
+                          value={memory.scope || "global"}
+                          onChange={(event) =>
+                            void updateMemoryItem(memory, { scope: event.target.value })
+                          }
+                          aria-label="调整记忆场景"
+                        >
+                          <option value="global">全局</option>
+                          <option value="search">搜索问答</option>
+                          <option value="email">邮件对话</option>
+                        </select>
+                        <button
+                          type="button"
+                          className="chat-link-btn"
+                          aria-label="编辑长期记忆"
+                          onClick={() => startEditMemory(memory)}
+                        >
+                          <Icon name="pen" size={13} />
+                        </button>
                         <button
                           type="button"
                           className="chat-link-btn"
@@ -554,7 +761,56 @@ export function ChatDialog({
                           <Icon name="x" size={13} />
                         </button>
                       </div>
-                      <div className="text-sm">{memory.content}</div>
+                      {editingMemoryId === memory.id ? (
+                        <div className="chat-memory-edit">
+                          <textarea
+                            className="textarea"
+                            rows={3}
+                            value={editMemoryContent}
+                            onChange={(event) => setEditMemoryContent(event.target.value)}
+                          />
+                          <div className="flex gap-2 items-center wrap">
+                            <select
+                              className="select select-sm"
+                              value={editMemoryKind}
+                              onChange={(event) => setEditMemoryKind(event.target.value)}
+                              aria-label="编辑记忆类型"
+                            >
+                              <option value="fact">事实</option>
+                              <option value="preference">偏好</option>
+                              <option value="instruction">指令</option>
+                            </select>
+                            <select
+                              className="select select-sm"
+                              value={editMemoryScope}
+                              onChange={(event) => setEditMemoryScope(event.target.value)}
+                              aria-label="编辑记忆场景"
+                            >
+                              <option value="global">全局</option>
+                              <option value="search">搜索问答</option>
+                              <option value="email">邮件对话</option>
+                            </select>
+                            <Button
+                              size="sm"
+                              icon="check"
+                              loading={memoryUpdateBusy}
+                              disabled={!editMemoryContent.trim()}
+                              onClick={() => void saveMemoryEdit(memory)}
+                            >
+                              保存
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setEditingMemoryId(null)}
+                            >
+                              取消
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="text-sm">{memory.content}</div>
+                      )}
                     </div>
                   ))
                 )}
@@ -591,19 +847,31 @@ export function ChatDialog({
                 </span>
                 <span>
                   <Icon name="sparkles" size={12} />
-                  长期记忆：{memories.length} 条已启用
+                  长期记忆：{enabledMemoryCount} 条已启用
                 </span>
               </div>
             </div>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="btn-icon"
-              aria-label="关闭对话"
-              onClick={onClose}
-            >
-              <Icon name="x" size={16} />
-            </Button>
+            <div className="flex gap-1 items-center">
+              {active ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="download"
+                  onClick={() => void exportActiveConversation("markdown")}
+                >
+                  导出
+                </Button>
+              ) : null}
+              <Button
+                variant="ghost"
+                size="sm"
+                className="btn-icon"
+                aria-label="关闭对话"
+                onClick={onClose}
+              >
+                <Icon name="x" size={16} />
+              </Button>
+            </div>
           </header>
 
           <div className="chat-messages">
@@ -787,6 +1055,13 @@ export function ChatDialog({
                       );
                       return (
                         <div key={item.message_id} className="chat-ref-result">
+                          <input
+                            type="checkbox"
+                            checked={pickerSelected.includes(item.message_id)}
+                            disabled={added}
+                            onChange={() => togglePickerSelection(item.message_id)}
+                            aria-label={`选择引用邮件 ${item.subject || "(无主题)"}`}
+                          />
                           <div className="grow">
                             <div className="chat-ref-result-title">
                               {item.subject || "(无主题)"}
@@ -811,6 +1086,20 @@ export function ChatDialog({
                     })
                   )}
                 </div>
+                {pickerResults.length > 0 ? (
+                  <div className="chat-ref-picker-foot">
+                    <span className="text-xs text-muted">已勾选 {pickerSelected.length} 封</span>
+                    <span className="grow" />
+                    <Button
+                      size="sm"
+                      icon="plus"
+                      disabled={pickerSelected.length === 0}
+                      onClick={addSelectedReferences}
+                    >
+                      批量引用所选
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             ) : null}
             <textarea

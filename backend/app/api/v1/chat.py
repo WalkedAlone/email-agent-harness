@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -28,12 +28,13 @@ router = APIRouter(prefix="/chat", tags=["chat"])
 @router.get("/conversations", response_model=list[ChatConversationResponse])
 def list_conversations(
     limit: int = Query(default=50, ge=1, le=200),
+    q: str | None = Query(default=None, max_length=200),
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ChatConversationResponse]:
     return [
         ChatConversationResponse(**item)
-        for item in chat_service.list_conversations(db, user, limit=limit)
+        for item in chat_service.list_conversations(db, user, limit=limit, q=q)
     ]
 
 
@@ -77,6 +78,23 @@ def delete_conversation(
 ) -> MessageResponse:
     chat_service.delete_conversation(db, user, conversation_id)
     return MessageResponse(message="Conversation deleted.")
+
+
+@router.get("/conversations/{conversation_id}/export")
+def export_conversation(
+    conversation_id: str,
+    format: str = Query(default="markdown", pattern="^(markdown|json)$"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    filename, media_type, content = chat_service.export_conversation(
+        db, user, conversation_id, fmt=format
+    )
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.post("/conversations/{conversation_id}/messages", response_model=ChatSendResponse)

@@ -31,6 +31,7 @@ def run_auto_sync_cycle() -> dict[str, int]:
         "auto_summarized": 0,
         "tasks_created": 0,
         "events_created": 0,
+        "notifications_created": 0,
     }
     if not settings.auto_sync_enabled:
         return counts
@@ -69,7 +70,28 @@ def run_auto_sync_cycle() -> dict[str, int]:
             counts["auto_summarized"] += int(result.get("auto_summarized") or 0)
             counts["tasks_created"] += int(result.get("tasks_created") or 0)
             counts["events_created"] += int(result.get("events_created") or 0)
+            counts["notifications_created"] += int(result.get("notifications_created") or 0)
         return counts
+    finally:
+        db.close()
+
+
+def sync_account_in_background(account_id: str, user_id: str) -> None:
+    """Run a single-account sync, used by Gmail Pub/Sub push notifications."""
+
+    db = get_session_factory()()
+    try:
+        user = db.get(User, user_id)
+        account = db.get(EmailAccount, account_id)
+        if user is None or not user.is_active or account is None or not account.sync_enabled:
+            return
+        email_sync_service.sync_account(db, user, account.id)
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        logger.warning(
+            "webhook_account_sync_failed",
+            extra={"account_id": account_id, "error": str(exc)[:300]},
+        )
     finally:
         db.close()
 

@@ -15,6 +15,7 @@ from app.schemas.p2 import (
     ExtractedTaskResponse,
     ExtractionListResponse,
     ExtractionUpdateRequest,
+    ReminderListResponse,
 )
 from app.services import extraction_service
 
@@ -31,6 +32,17 @@ def list_extractions(
     return ExtractionListResponse(
         tasks=[extraction_service.serialize_task(item) for item in data["tasks"]],
         events=[extraction_service.serialize_event(item) for item in data["events"]],
+    )
+
+
+@router.get("/extractions/reminders", response_model=ReminderListResponse)
+def list_reminders(
+    within_hours: int = Query(default=48, ge=1, le=720),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ReminderListResponse:
+    return ReminderListResponse(
+        **extraction_service.list_due_reminders(db, user, within_hours=within_hours)
     )
 
 

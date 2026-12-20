@@ -7,6 +7,7 @@ import {
   type EmailDraft,
   type ExtractedEvent,
   type ExtractedTask,
+  type ReminderItem,
   type ThreadItem,
 } from "@harness/api-client";
 import {
@@ -76,6 +77,10 @@ export default function HomePage() {
   const [events, setEvents] = useState<ExtractedEvent[]>([]);
   const [digest, setDigest] = useState<DigestResult | null>(null);
   const [digestLoading, setDigestLoading] = useState(false);
+  const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [reminderOverdue, setReminderOverdue] = useState(0);
+  const [reminderDueSoon, setReminderDueSoon] = useState(0);
+  const [candidateBusy, setCandidateBusy] = useState<string | null>(null);
   const [greeting, setGreeting] = useState("你好");
 
   useEffect(() => {
@@ -91,8 +96,11 @@ export default function HomePage() {
       client.threads(token, { limit: 60 }).catch(() => [] as ThreadItem[]),
       client.drafts(token).catch(() => [] as EmailDraft[]),
       client.extractions(token).catch(() => ({ tasks: [] as ExtractedTask[], events: [] as ExtractedEvent[] })),
+      client
+        .extractionReminders(token, 48)
+        .catch(() => ({ within_hours: 48, overdue: 0, due_soon: 0, items: [] as ReminderItem[] })),
     ])
-      .then(([me, accountList, threadList, draftList, extractionList]) => {
+      .then(([me, accountList, threadList, draftList, extractionList, reminderList]) => {
         if (cancelled) return;
         if (typeof me.full_name === "string") setFullName(me.full_name);
         setAccounts(accountList);
@@ -100,6 +108,9 @@ export default function HomePage() {
         setDrafts(draftList);
         setTasks(extractionList.tasks ?? []);
         setEvents(extractionList.events ?? []);
+        setReminders(reminderList.items ?? []);
+        setReminderOverdue(reminderList.overdue ?? 0);
+        setReminderDueSoon(reminderList.due_soon ?? 0);
       })
       .catch((caught) => {
         if (!cancelled) setError(caught instanceof Error ? caught.message : "加载失败");
@@ -111,6 +122,37 @@ export default function HomePage() {
       cancelled = true;
     };
   }, []);
+
+  async function decideCandidate(item: ExtractedTask | ExtractedEvent, status: "confirmed" | "dismissed") {
+    const token = requireAccessToken();
+    if (!token) return;
+    const isTask = "due_at" in item && !("start_at" in item);
+    const key = `${isTask ? "task" : "event"}:${item.id}`;
+    setCandidateBusy(key);
+    try {
+      const client = createApiClient();
+      if (isTask) {
+        await client.updateExtractedTask(token, item.id, { status });
+        setTasks((items) =>
+          items.map((task) => (task.id === item.id ? { ...task, status } : task)),
+        );
+      } else {
+        await client.updateExtractedEvent(token, item.id, { status });
+        setEvents((items) =>
+          items.map((event) => (event.id === item.id ? { ...event, status } : event)),
+        );
+      }
+      toast.success(status === "confirmed" ? "已确认" : "已忽略", item.title);
+      const nextReminders = await client.extractionReminders(token, 48);
+      setReminders(nextReminders.items ?? []);
+      setReminderOverdue(nextReminders.overdue ?? 0);
+      setReminderDueSoon(nextReminders.due_soon ?? 0);
+    } catch (caught) {
+      toast.error("更新失败", caught instanceof Error ? caught.message : undefined);
+    } finally {
+      setCandidateBusy(null);
+    }
+  }
 
   async function generateDigest() {
     const token = requireAccessToken();
@@ -468,6 +510,58 @@ export default function HomePage() {
           <Card className="card-pad">
             <div className="flex justify-between items-center gap-3 mb-3">
               <h2 className="card-title">
+                <Icon name="clock" size={16} className="card-title-icon" />
+                到期提醒
+              </h2>
+              <div className="flex gap-1 wrap">
+                {reminderOverdue > 0 ? <Badge tone="danger">逾期 {reminderOverdue}</Badge> : null}
+                {reminderDueSoon > 0 ? <Badge tone="warning">24h 内 {reminderDueSoon}</Badge> : null}
+              </div>
+            </div>
+            {loading ? (
+              <div className="stack-sm">
+                <Skeleton className="skeleton-line" style={{ width: "80%" }} />
+                <Skeleton className="skeleton-line" style={{ width: "60%" }} />
+              </div>
+            ) : reminders.length === 0 ? (
+              <p className="text-sm text-muted">未来 48 小时暂无已确认的到期待办或日程。</p>
+            ) : (
+              <div className="stack-sm">
+                {reminders.slice(0, 5).map((item) => (
+                  <div key={`${item.kind}:${item.id}`} className="reminder-item">
+                    <div className="flex gap-2 items-center">
+                      <Badge
+                        tone={item.urgency === "overdue" ? "danger" : item.urgency === "due_soon" ? "warning" : "info"}
+                      >
+                        {item.urgency === "overdue"
+                          ? "已逾期"
+                          : item.urgency === "due_soon"
+                            ? "24h 内"
+                            : "即将到期"}
+                      </Badge>
+                      <span className="text-xs text-faint">{item.kind === "task" ? "待办" : "日程"}</span>
+                      <span className="grow" />
+                      <span className="text-xs text-muted">{formatDateTime(item.when)}</span>
+                    </div>
+                    <div className="reminder-title">{item.title}</div>
+                    {item.hours_until !== null && item.hours_until < 0 ? (
+                      <div className="text-xs" style={{ color: "var(--danger)" }}>
+                        已逾期 {Math.abs(item.hours_until).toFixed(1)} 小时
+                      </div>
+                    ) : null}
+                  </div>
+                ))}
+                <Link href="/tasks" className="stat-link inline-flex items-center gap-1">
+                  查看全部待办与日程
+                  <Icon name="chevron-right" size={13} />
+                </Link>
+              </div>
+            )}
+          </Card>
+
+          <Card className="card-pad">
+            <div className="flex justify-between items-center gap-3 mb-3">
+              <h2 className="card-title">
                 <span style={{ color: "var(--primary)" }}>
                   <Icon name="sparkles" size={16} />
                 </span>
@@ -554,7 +648,24 @@ export default function HomePage() {
                           {when ? ` · ${formatDateTime(when)}` : " · 时间未识别"}
                         </div>
                       </div>
-                      <Badge tone="warning">待确认</Badge>
+                      <Button
+                        size="sm"
+                        icon="check"
+                        loading={candidateBusy === `${isTask ? "task" : "event"}:${item.id}`}
+                        disabled={candidateBusy !== null}
+                        onClick={() => void decideCandidate(item, "confirmed")}
+                      >
+                        确认
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        icon="x"
+                        disabled={candidateBusy !== null}
+                        onClick={() => void decideCandidate(item, "dismissed")}
+                      >
+                        忽略
+                      </Button>
                     </div>
                   );
                 })}

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -44,6 +46,8 @@ def serialize_memory(memory: ChatMemory) -> dict[str, Any]:
         "id": memory.id,
         "content": memory.content,
         "kind": memory.kind,
+        "enabled": bool(memory.enabled),
+        "scope": memory.scope or "global",
         "source_conversation_id": memory.source_conversation_id,
         "created_at": memory.created_at,
         "updated_at": memory.updated_at,
@@ -102,13 +106,26 @@ def _get_conversation_owned(db: Session, user: User, conversation_id: str) -> Ch
     return conversation
 
 
-def list_conversations(db: Session, user: User, *, limit: int = 50) -> list[dict[str, Any]]:
+def list_conversations(
+    db: Session, user: User, *, limit: int = 50, q: str | None = None
+) -> list[dict[str, Any]]:
+    stmt = select(ChatConversation).where(ChatConversation.user_id == user.id)
+    query = (q or "").strip()
+    if query:
+        pattern = f"%{query.lower()}%"
+        matching_ids = select(ChatMessage.conversation_id).where(
+            ChatMessage.user_id == user.id,
+            func.lower(ChatMessage.content).like(pattern),
+        )
+        stmt = stmt.where(
+            or_(
+                func.lower(ChatConversation.title).like(pattern),
+                ChatConversation.id.in_(matching_ids),
+            )
+        )
     conversations = list(
         db.scalars(
-            select(ChatConversation)
-            .where(ChatConversation.user_id == user.id)
-            .order_by(ChatConversation.updated_at.desc())
-            .limit(limit)
+            stmt.order_by(ChatConversation.updated_at.desc()).limit(limit)
         ).all()
     )
     return [serialize_conversation(db, item) for item in conversations]
@@ -231,6 +248,8 @@ def create_memory(db: Session, user: User, payload: ChatMemoryCreateRequest) -> 
         user_id=user.id,
         content=payload.content.strip(),
         kind=payload.kind,
+        enabled=payload.enabled,
+        scope=payload.scope,
         source_conversation_id=payload.source_conversation_id,
     )
     db.add(memory)
@@ -256,6 +275,10 @@ def update_memory(
         memory.content = payload.content.strip()
     if payload.kind is not None:
         memory.kind = payload.kind
+    if payload.enabled is not None:
+        memory.enabled = payload.enabled
+    if payload.scope is not None:
+        memory.scope = payload.scope
     memory.updated_at = utc_now()
     db.commit()
     return serialize_memory(memory)
@@ -636,6 +659,55 @@ def _resolve_email_messages(
     return _load_owned_messages(db, user, result_ids, limit=limit, strict=False)
 
 
+def _auto_conversation_title(content: str) -> str:
+    text = " ".join((content or "").strip().split())
+    if not text:
+        return "新对话"
+    first = re.split(r"[?？。!！\n\r]+", text, maxsplit=1)[0].strip(" \t\"'“”‘’#*-:：")
+    candidate = first or text
+    if len(candidate) > 28:
+        candidate = candidate[:28].rstrip(" ，,。.!！?？") + "…"
+    return candidate[:60] or "新对话"
+
+
+def export_conversation(
+    db: Session, user: User, conversation_id: str, *, fmt: str = "markdown"
+) -> tuple[str, str, str]:
+    detail = get_conversation_detail(db, user, conversation_id)
+    conversation = _get_conversation_owned(db, user, conversation_id)
+    if fmt == "json":
+        filename = f"conversation-{conversation.id[:8]}.json"
+        content = json.dumps(detail, ensure_ascii=False, indent=2, default=str)
+        return filename, "application/json; charset=utf-8", content
+    filename = f"conversation-{conversation.id[:8]}.md"
+    lines = [
+        f"# {detail.get('title') or '新对话'}",
+        "",
+        f"- 类型：{detail.get('kind')}",
+        f"- 创建时间：{detail.get('created_at')}",
+        f"- 更新时间：{detail.get('updated_at')}",
+        f"- 消息数：{detail.get('message_count', len(detail.get('messages') or []))}",
+        "",
+    ]
+    for message in detail.get("messages") or []:
+        role = "你" if message.get("role") == "user" else "AI 助手"
+        lines.append(f"## {role} · {message.get('created_at')}")
+        lines.append("")
+        lines.append(str(message.get("content") or ""))
+        citations = message.get("citations") or []
+        if citations:
+            lines.append("")
+            lines.append("引用邮件：")
+            for citation in citations:
+                subject = citation.get("subject") or "(无主题)"
+                message_id = citation.get("message_id") or ""
+                thread_id = citation.get("thread_id")
+                suffix = f" (/inbox/thread/{thread_id}?message={message_id})" if thread_id else ""
+                lines.append(f"- {subject}{suffix}")
+        lines.append("")
+    return filename, "text/markdown; charset=utf-8", "\n".join(lines)
+
+
 def send_message(
     db: Session, user: User, conversation_id: str, payload: ChatSendRequest
 ) -> dict[str, Any]:
@@ -656,7 +728,11 @@ def send_message(
     memory_rows = list(
         db.scalars(
             select(ChatMemory)
-            .where(ChatMemory.user_id == user.id)
+            .where(
+                ChatMemory.user_id == user.id,
+                ChatMemory.enabled.is_(True),
+                ChatMemory.scope.in_(["global", conversation.kind]),
+            )
             .order_by(ChatMemory.updated_at.desc())
             .limit(max(1, settings.chat_long_term_memory_limit))
         ).all()
@@ -712,7 +788,7 @@ def send_message(
     referenced_ids = [item["message_id"] for item in referenced_citations]
 
     if conversation.kind == "search" and conversation.title in {"", "新对话"}:
-        conversation.title = content[:60]
+        conversation.title = _auto_conversation_title(content)
     conversation.updated_at = utc_now()
     user_message = ChatMessage(
         conversation_id=conversation.id,
@@ -731,7 +807,7 @@ def send_message(
         referenced_message_ids=referenced_ids,
         referenced_messages=referenced_citations,
         model=result.model,
-        usage=usage_dict,
+        usage={**usage_dict, "context_usage": context_usage},
     )
     db.add(user_message)
     db.add(assistant_message)

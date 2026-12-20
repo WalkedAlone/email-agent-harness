@@ -6,6 +6,7 @@ import json
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlencode
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -49,6 +50,25 @@ def serialize_task(task: ExtractedTask) -> dict[str, Any]:
     }
 
 
+def google_calendar_url(event: ExtractedEvent) -> str | None:
+    if event.start_at is None:
+        return None
+    start = ensure_utc(event.start_at)
+    end = ensure_utc(event.end_at) if event.end_at else start + timedelta(hours=1)
+    dates = f"{start.strftime('%Y%m%dT%H%M%SZ')}/{end.strftime('%Y%m%dT%H%M%SZ')}"
+    details = event.description or ""
+    if event.meeting_url:
+        details = f"{details}\n{event.meeting_url}".strip()
+    params = {
+        "action": "TEMPLATE",
+        "text": event.title,
+        "dates": dates,
+        "details": details,
+        "location": event.location or "",
+    }
+    return f"https://calendar.google.com/calendar/render?{urlencode(params)}"
+
+
 def serialize_event(event: ExtractedEvent) -> dict[str, Any]:
     return {
         "id": event.id,
@@ -61,6 +81,7 @@ def serialize_event(event: ExtractedEvent) -> dict[str, Any]:
         "location": event.location,
         "attendees": list(event.attendees or []),
         "meeting_url": event.meeting_url,
+        "google_calendar_url": google_calendar_url(event),
         "confidence": event.confidence,
         "status": event.status,
         "source": event.source,
@@ -606,6 +627,86 @@ def export_ical(db: Session, user: User, *, status: str = "confirmed") -> str:
         )
     lines.append("END:VCALENDAR")
     return "\r\n".join(lines) + "\r\n"
+
+
+def list_due_reminders(
+    db: Session, user: User, *, within_hours: int = 48, overdue_hours: int = 168
+) -> dict[str, Any]:
+    now = utc_now()
+    future_cutoff = now + timedelta(hours=max(1, within_hours))
+    past_cutoff = now - timedelta(hours=max(1, overdue_hours))
+    tasks = list(
+        db.scalars(
+            select(ExtractedTask).where(
+                ExtractedTask.user_id == user.id,
+                ExtractedTask.status == "confirmed",
+                ExtractedTask.deleted_at.is_(None),
+                ExtractedTask.due_at.is_not(None),
+                ExtractedTask.due_at <= future_cutoff,
+                ExtractedTask.due_at >= past_cutoff,
+            )
+        ).all()
+    )
+    events = list(
+        db.scalars(
+            select(ExtractedEvent).where(
+                ExtractedEvent.user_id == user.id,
+                ExtractedEvent.status == "confirmed",
+                ExtractedEvent.deleted_at.is_(None),
+                ExtractedEvent.start_at.is_not(None),
+                ExtractedEvent.start_at <= future_cutoff,
+                ExtractedEvent.start_at >= past_cutoff,
+            )
+        ).all()
+    )
+    items: list[dict[str, Any]] = []
+    for task in tasks:
+        if task.due_at is None:
+            continue
+        when = ensure_utc(task.due_at)
+        delta_hours = (when - now).total_seconds() / 3600
+        urgency = "overdue" if delta_hours < 0 else ("due_soon" if delta_hours <= 24 else "upcoming")
+        items.append(
+            {
+                "kind": "task",
+                "id": task.id,
+                "title": task.title,
+                "description": task.description or "",
+                "when": when,
+                "urgency": urgency,
+                "hours_until": round(delta_hours, 2),
+                "message_id": task.message_id,
+                "account_id": task.account_id,
+                "google_calendar_url": None,
+            }
+        )
+    for event in events:
+        if event.start_at is None:
+            continue
+        when = ensure_utc(event.start_at)
+        delta_hours = (when - now).total_seconds() / 3600
+        urgency = "overdue" if delta_hours < 0 else ("due_soon" if delta_hours <= 24 else "upcoming")
+        items.append(
+            {
+                "kind": "event",
+                "id": event.id,
+                "title": event.title,
+                "description": event.description or "",
+                "when": when,
+                "urgency": urgency,
+                "hours_until": round(delta_hours, 2),
+                "message_id": event.message_id,
+                "account_id": event.account_id,
+                "google_calendar_url": google_calendar_url(event),
+            }
+        )
+    items.sort(key=lambda item: item["when"])
+    return {
+        "within_hours": within_hours,
+        "overdue": sum(1 for item in items if item["urgency"] == "overdue"),
+        "due_soon": sum(1 for item in items if item["urgency"] == "due_soon"),
+        "items": items,
+    }
 
 
 def ensure_event_for_user(db: Session, user: User, event_id: str) -> ExtractedEvent:

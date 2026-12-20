@@ -117,6 +117,10 @@ class Settings(BaseSettings):
     chat_max_reference_emails: int = 10
     chat_long_term_memory_limit: int = 50
     chat_model: str | None = None
+    triage_calibration_max_examples: int = 20
+    new_mail_notifications_enabled: bool = True
+    gmail_pubsub_topic: str | None = None
+    gmail_pubsub_webhook_token: str | None = None
 
     # Heuristic natural-language date/time extraction from email text.
     local_timezone_offset_minutes: int = 480

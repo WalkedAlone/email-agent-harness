@@ -6,16 +6,19 @@ import re
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.exceptions import AppError, NotFoundError
 from app.core.text import clean_snippet, clean_text
 from app.core.time import utc_now
 from app.models.email import Attachment, EmailMessage
+from app.models.triage import TriageExample
 from app.models.user import User
-from app.schemas.email import AskRequest, DigestRequest
+from app.schemas.email import AskRequest, DigestRequest, TriageFeedbackRequest
 from app.services import email_query_service
+from app.services.audit_service import record_audit
 from app.services.model_service import ModelTaskResult, run_task
 
 TRIAGE_PROMPT = """Classify this email from the recipient's perspective, using the email's sent date.
@@ -83,6 +86,74 @@ def _looks_like_routine_invoice(subject: str, body: str) -> bool:
     return not _INVOICE_ACTION_PATTERN.search(text)
 
 
+def serialize_triage_example(example: TriageExample) -> dict[str, Any]:
+    return {
+        "id": example.id,
+        "scope": example.scope,
+        "subject": example.subject,
+        "body_excerpt": example.body_excerpt,
+        "model_category": example.model_category,
+        "category": example.category,
+        "reason": example.reason,
+        "note": example.note,
+        "enabled": example.enabled,
+        "message_id": example.message_id,
+        "created_at": example.created_at,
+        "updated_at": example.updated_at,
+    }
+
+
+def _visible_triage_examples(
+    db: Session, user: User, *, limit: int
+) -> list[TriageExample]:
+    shared_filter = or_(
+        and_(TriageExample.scope == "user", TriageExample.owner_user_id == user.id),
+        TriageExample.scope == "team",
+    )
+    rows = list(
+        db.scalars(
+            select(TriageExample)
+            .where(
+                TriageExample.enabled.is_(True),
+                shared_filter,
+            )
+            .order_by(TriageExample.created_at.desc())
+            .limit(max(1, limit * 4))
+        ).all()
+    )
+    rows.sort(
+        key=lambda item: (
+            0 if item.scope == "user" else 1,
+            -(item.created_at.timestamp() if item.created_at else 0),
+        )
+    )
+    return rows[: max(1, limit)]
+
+
+def _triage_calibration_block(db: Session, user: User) -> str:
+    settings = get_settings()
+    examples = _visible_triage_examples(
+        db, user, limit=max(0, settings.triage_calibration_max_examples)
+    )
+    if not examples:
+        return ""
+    lines = ["", "Calibration examples (follow these user/team judgments for similar emails):"]
+    for index, example in enumerate(examples, start=1):
+        body = clean_text(example.body_excerpt)[:600]
+        reason = clean_text(example.reason)[:300]
+        block = (
+            f"[Example {index}] scope={example.scope}\n"
+            f"Subject: {clean_snippet(example.subject, 300)}\n"
+            f"Body excerpt: {body}\n"
+            f"=> category: {example.category}\n"
+            f"reason: {reason}"
+        )
+        if example.note:
+            block += f"\nnote: {clean_text(example.note)[:300]}"
+        lines.append(block)
+    return "\n\n".join(lines)
+
+
 def _parse_triage(text: str) -> tuple[str, str, float | None]:
     category_match = re.search(
         r"\bcategory\b\s*[:=]\s*[\"']?(urgent|normal|ignore)\b", text, flags=re.IGNORECASE
@@ -121,11 +192,12 @@ def triage_message(db: Session, user: User, message_id: str) -> dict[str, Any]:
         + (f"Attachments: {', '.join(attachment_names)}\n" if attachment_names else "")
         + f"Body:\n{body_excerpt}"
     )
+    system_prompt = TRIAGE_PROMPT + _triage_calibration_block(db, user)
     result = run_task(
         db,
         task="priority",
         messages=[
-            {"role": "system", "content": TRIAGE_PROMPT},
+            {"role": "system", "content": system_prompt},
             {"role": "user", "content": email_text},
         ],
         user=user,
@@ -153,6 +225,98 @@ def triage_message(db: Session, user: User, message_id: str) -> dict[str, Any]:
         "model": result.model,
         "usage": _usage_dict(result),
     }
+
+
+def submit_triage_feedback(
+    db: Session,
+    user: User,
+    message_id: str,
+    payload: TriageFeedbackRequest,
+) -> dict[str, Any]:
+    message, _account = email_query_service.get_message_owned(db, user, message_id)
+    if payload.scope == "team" and user.role not in {"admin", "system_admin"}:
+        raise AppError(
+            "team_scope_forbidden",
+            "只有管理员可以创建团队级校准样本。",
+            status_code=403,
+        )
+    old_category = message.triage_category
+    old_reason = message.triage_reason or ""
+    final_reason = (payload.reason or "").strip() or (
+        old_reason
+        if payload.category == old_category and old_reason
+        else f"人工校准为 {payload.category}"
+    )
+    message.triage_category = payload.category
+    message.triage_reason = final_reason
+    message.triage_updated_at = utc_now()
+    example: TriageExample | None = None
+    if payload.save_as_example:
+        example = TriageExample(
+            owner_user_id=user.id if payload.scope == "user" else None,
+            created_by_user_id=user.id,
+            message_id=message.id,
+            scope=payload.scope,
+            subject=clean_snippet(message.subject, 500),
+            body_excerpt=clean_text(message.body_text or message.snippet)[:2000],
+            model_category=old_category,
+            category=payload.category,
+            reason=final_reason,
+            note=(payload.note or "").strip(),
+            enabled=True,
+        )
+        db.add(example)
+        db.flush()
+    record_audit(
+        db,
+        "email.triage_feedback_saved",
+        actor=user,
+        resource_type="email_message",
+        resource_id=message.id,
+        details={
+            "model_category": old_category,
+            "category": payload.category,
+            "scope": payload.scope,
+            "saved_example": bool(example),
+        },
+    )
+    db.commit()
+    return {
+        "message_id": message.id,
+        "category": message.triage_category,
+        "reason": message.triage_reason,
+        "confidence": message.triage_confidence,
+        "example": serialize_triage_example(example) if example else None,
+    }
+
+
+def list_triage_examples(
+    db: Session, user: User, *, limit: int = 100
+) -> list[dict[str, Any]]:
+    return [
+        serialize_triage_example(item)
+        for item in _visible_triage_examples(db, user, limit=limit)
+    ]
+
+
+def delete_triage_example(db: Session, user: User, example_id: str) -> None:
+    example = db.get(TriageExample, example_id)
+    if example is None:
+        raise NotFoundError("Calibration example not found.", code="triage_example_not_found")
+    can_delete = example.created_by_user_id == user.id or (
+        example.scope == "team" and user.role in {"admin", "system_admin"}
+    )
+    if not can_delete:
+        raise NotFoundError("Calibration example not found.", code="triage_example_not_found")
+    db.delete(example)
+    record_audit(
+        db,
+        "email.triage_example_deleted",
+        actor=user,
+        resource_type="triage_example",
+        resource_id=example_id,
+    )
+    db.commit()
 
 
 def summarize_thread(db: Session, user: User, thread_id: str) -> dict[str, Any]:

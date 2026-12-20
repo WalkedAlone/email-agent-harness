@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from datetime import timedelta
+from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Query
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_client_ip, get_current_user
@@ -18,6 +22,7 @@ from app.core.config import get_settings
 from app.core.exceptions import AppError, AuthenticationError
 from app.core.security import create_jwt, decode_jwt
 from app.db.session import get_db
+from app.models.email import EmailAccount
 from app.models.user import User
 from app.schemas.common import MessageResponse
 from app.schemas.email import (
@@ -32,6 +37,7 @@ from app.schemas.email import (
     FolderResponse,
     GmailCallbackRequest,
     GmailOAuthStartResponse,
+    GmailWatchResponse,
     MessageSummaryResponse,
     SearchRequest,
     SearchResponse,
@@ -40,6 +46,9 @@ from app.schemas.email import (
     ThreadDetailResponse,
     ThreadItemResponse,
     ThreadSummaryResponse,
+    TriageExampleResponse,
+    TriageFeedbackRequest,
+    TriageFeedbackResponse,
     TriageResponse,
 )
 from app.services import (
@@ -48,6 +57,7 @@ from app.services import (
     email_query_service,
     email_sync_service,
 )
+from app.services.auto_sync_service import sync_account_in_background
 from app.services.bootstrap_service import is_bootstrap_completed
 
 router = APIRouter(prefix="/email", tags=["email"])
@@ -174,6 +184,62 @@ def delete_account(
 ) -> MessageResponse:
     email_account_service.delete_account(db, user, account_id, ip_address=ip_address)
     return MessageResponse(message="Mailbox unbound.")
+
+
+@router.post("/accounts/{account_id}/watch", response_model=GmailWatchResponse)
+def configure_gmail_watch(
+    account_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> GmailWatchResponse:
+    result = email_account_service.configure_gmail_watch(db, user, account_id)
+    return GmailWatchResponse(**result)
+
+
+@router.post("/webhooks/gmail")
+def gmail_pubsub_webhook(
+    background_tasks: BackgroundTasks,
+    token: str | None = Query(default=None),
+    payload: dict[str, Any] = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    settings = get_settings()
+    expected = settings.gmail_pubsub_webhook_token
+    if not expected or token != expected:
+        raise AppError(
+            "invalid_webhook_token",
+            "Invalid Gmail webhook token.",
+            status_code=403,
+        )
+    message = payload.get("message") if isinstance(payload, dict) else None
+    raw_data = message.get("data") if isinstance(message, dict) else None
+    if not isinstance(raw_data, str) or not raw_data:
+        raise AppError("invalid_webhook_payload", "Missing Pub/Sub message data.", status_code=400)
+    try:
+        padded = raw_data + "=" * (-len(raw_data) % 4)
+        envelope = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise AppError(
+            "invalid_webhook_payload", "Could not decode Pub/Sub message data.", status_code=400
+        ) from exc
+    email_address = str(envelope.get("emailAddress") or "").strip().lower()
+    history_id = str(envelope.get("historyId") or "")
+    if not email_address:
+        raise AppError(
+            "invalid_webhook_payload", "Missing emailAddress in Pub/Sub payload.", status_code=400
+        )
+    account = db.scalar(
+        select(EmailAccount).where(
+            EmailAccount.provider == "gmail",
+            func.lower(EmailAccount.email_address) == email_address,
+        )
+    )
+    if account is None:
+        return {"status": "ignored", "reason": "account_not_found"}
+    if not account.sync_enabled:
+        return {"status": "ignored", "reason": "sync_disabled"}
+    background_tasks.add_task(sync_account_in_background, account.id, account.user_id)
+    return {"status": "accepted", "account_id": account.id, "history_id": history_id}
 
 
 @router.post("/accounts/{account_id}/sync", response_model=SyncResponse)
@@ -341,6 +407,38 @@ def triage_message(
 ) -> TriageResponse:
     result = email_ai_service.triage_message(db, user, message_id)
     return TriageResponse(**result)
+
+
+@router.put("/messages/{message_id}/triage", response_model=TriageFeedbackResponse)
+def submit_triage_feedback(
+    message_id: str,
+    payload: TriageFeedbackRequest,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TriageFeedbackResponse:
+    result = email_ai_service.submit_triage_feedback(db, user, message_id, payload)
+    return TriageFeedbackResponse(**result)
+
+
+@router.get("/triage/examples", response_model=list[TriageExampleResponse])
+def list_triage_examples(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[TriageExampleResponse]:
+    return [
+        TriageExampleResponse(**item)
+        for item in email_ai_service.list_triage_examples(db, user)
+    ]
+
+
+@router.delete("/triage/examples/{example_id}", response_model=MessageResponse)
+def delete_triage_example(
+    example_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    email_ai_service.delete_triage_example(db, user, example_id)
+    return MessageResponse(message="Calibration example deleted.")
 
 
 @router.post("/digest", response_model=DigestResponse)
