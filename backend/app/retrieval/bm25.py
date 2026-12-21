@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
+from collections.abc import Sequence
 from typing import Any
 
 from app.core.tokenizer import tokenize
@@ -39,11 +40,14 @@ def build_index(docs: list[str]) -> Any:
     }
 
 
-def search_index(index: Any, query: str, k: int) -> list[tuple[int, float]]:
+def search_index_terms(
+    index: Any, query_terms: Sequence[str], k: int
+) -> list[tuple[int, float]]:
+    """Rank documents for an explicit list of query terms."""
     if not index or k <= 0:
         return []
-    query_terms = set(tokenize(query))
-    if not query_terms:
+    terms = {term for term in query_terms if term}
+    if not terms:
         return []
     postings = index["postings"]
     idf = index["idf"]
@@ -51,7 +55,7 @@ def search_index(index: Any, query: str, k: int) -> list[tuple[int, float]]:
     avgdl = index["avgdl"]
     k1, b = 1.5, 0.75
     scores: dict[int, float] = {}
-    for term in query_terms:
+    for term in terms:
         term_postings = postings.get(term)
         if not term_postings:
             continue
@@ -64,3 +68,9 @@ def search_index(index: Any, query: str, k: int) -> list[tuple[int, float]]:
             scores[doc_id] = scores.get(doc_id, 0.0) + contribution
     ranked = sorted(scores.items(), key=lambda item: (-item[1], item[0]))
     return [(doc_id, float(score)) for doc_id, score in ranked[:k]]
+
+
+def search_index(index: Any, query: str, k: int) -> list[tuple[int, float]]:
+    if not index or k <= 0:
+        return []
+    return search_index_terms(index, tokenize(query), k)

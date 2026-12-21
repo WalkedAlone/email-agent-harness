@@ -1,4 +1,4 @@
-"""Unified inbox, thread detail and BM25 email search services."""
+"""Unified inbox, thread detail and hybrid email search services."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from app.core.text import clean_snippet, clean_text
 from app.core.time import ensure_utc
 from app.models.email import Attachment, EmailAccount, EmailMessage, EmailThread, MailboxFolder
 from app.models.user import User
-from app.retrieval.bm25 import build_index, search_index
+from app.retrieval.hybrid import hybrid_search
 from app.services.email_account_service import list_accounts
 
 
@@ -456,17 +456,28 @@ def _candidate_messages(
     return list(db.scalars(stmt).all())
 
 
+def _message_fields(message: EmailMessage, attachment_text: str = "") -> dict[str, str]:
+    recipients = [
+        *(message.to_addresses or []),
+        *(message.cc_addresses or []),
+    ]
+    return {
+        "subject": clean_text(message.subject),
+        "from": " ".join(
+            value
+            for value in (clean_text(message.from_name), message.from_address or "")
+            if value
+        ),
+        "to": " ".join(clean_text(item) for item in recipients if item),
+        "labels": " ".join(str(item) for item in (message.labels or []) if item),
+        "snippet": clean_text(message.snippet),
+        "body": clean_text(message.body_text),
+        "attachments": clean_text(attachment_text),
+    }
+
+
 def _message_document(message: EmailMessage, attachment_text: str = "") -> str:
-    return "\n".join(
-        [
-            clean_text(message.subject),
-            message.from_address or "",
-            clean_text(message.from_name),
-            clean_text(message.snippet),
-            clean_text(message.body_text),
-            clean_text(attachment_text),
-        ]
-    )
+    return "\n".join(_message_fields(message, attachment_text).values())
 
 
 def search_messages(
@@ -510,20 +521,20 @@ def search_messages(
         ).all():
             if text:
                 attachment_texts[message_id] = (attachment_texts.get(message_id, "") + "\n" + text)[:20000]
-    index = build_index(
-        [_message_document(message, attachment_texts.get(message.id, "")) for message in messages]
-    )
-    hits = search_index(index, query, limit)
+    documents = [
+        _message_fields(message, attachment_texts.get(message.id, ""))
+        for message in messages
+    ]
+    hybrid_hits = hybrid_search(documents, query, limit)
+    hits: list[tuple[int, float]] = [
+        (hit.doc_id, hit.score) for hit in hybrid_hits
+    ]
     if not hits:
         needle = query.strip().lower()
         fallback = [
             (index_value, 0.0)
-            for index_value, message in enumerate(messages)
-            if needle
-            and needle
-            in " ".join(
-                [message.subject or "", message.body_text or "", message.from_address or ""]
-            ).lower()
+            for index_value, fields in enumerate(documents)
+            if needle and needle in "\n".join(fields.values()).lower()
         ][:limit]
         hits = fallback
     results: list[dict[str, Any]] = []

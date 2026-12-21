@@ -7,7 +7,8 @@ from typing import Any
 
 from app.core.tokenizer import tokenize
 from app.core.types import DocWindow, SearchResult
-from app.retrieval.bm25 import build_index, search_index
+from app.retrieval.bm25 import build_index
+from app.retrieval.hybrid import hybrid_search
 
 
 def build_doc_index(docs: list[dict]) -> Any:
@@ -72,7 +73,18 @@ def search_docs(index: Any, query: str, k: int = 5) -> list[SearchResult]:
     chunk_bm25 = index.get("chunk_bm25")
     if not chunks or chunk_bm25 is None:
         return []
-    hits = search_index(chunk_bm25, query, len(chunks))
+    hybrid_hits = hybrid_search(
+        [
+            {
+                "title": str(chunk.get("title", "")),
+                "text": str(chunk.get("text", "")),
+            }
+            for chunk in chunks
+        ],
+        query,
+        len(chunks),
+    )
+    hits = [(hit.doc_id, hit.score) for hit in hybrid_hits]
     if not hits:
         return []
     idf = chunk_bm25.get("idf", {})

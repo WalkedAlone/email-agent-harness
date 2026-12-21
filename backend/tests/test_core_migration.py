@@ -7,6 +7,7 @@ from app.agent.tool_registry import build_registry
 from app.core.types import AgentConfig, ToolCall, ToolSpec
 from app.retrieval.bm25 import build_index, search_index
 from app.retrieval.doc_search import build_doc_index, read_doc, search_docs
+from app.retrieval.hybrid import build_query_plan, hybrid_search
 
 
 def test_tool_protocol_roundtrip():
@@ -73,6 +74,53 @@ def test_bm25_and_doc_search():
     window = read_doc(doc_index, "expense", 1)
     assert window["total_lines"] == 3
     assert "Line one." in window["text"]
+
+
+def test_hybrid_search_combines_bm25_keyword_phrases_and_ngrams():
+    plan = build_query_plan("What is the annual leave carryover policy?")
+    assert "the" not in plan.terms
+    assert "what" not in plan.terms
+    assert "annual" in plan.terms
+    assert "carryover" in plan.terms
+
+    documents = [
+        {
+            "subject": "Annual leave carryover policy",
+            "body": "Employees may carry over up to 5 days of annual leave into next year.",
+        },
+        {
+            "subject": "Weekly newsletter",
+            "body": "The policy team will leave the annual report review to finance; carry your badge.",
+        },
+        {
+            "subject": "Expense policy",
+            "body": "Travel limit is 500 USD per trip.",
+        },
+    ]
+    hits = hybrid_search(documents, "What is the annual leave carryover policy?", 3)
+    assert hits
+    assert hits[0].doc_id == 0
+    assert hits[0].score > hits[1].score
+    assert hits[0].keyword > 0
+    assert hits[0].bm25 > 0
+    assert 0 < hits[0].score <= 1
+
+    chinese_documents = [
+        {"subject": "付款审批流程", "body": "请财务确认后提交付款申请。"},
+        {"subject": "每周通知", "body": "付款需要审批，审批完成后再付款。"},
+        {"subject": "差旅政策", "body": "差旅报销标准说明。"},
+    ]
+    chinese_hits = hybrid_search(chinese_documents, "付款审批", 3)
+    assert chinese_hits
+    assert chinese_hits[0].doc_id == 0
+
+    fuzzy_hits = hybrid_search(
+        [{"subject": "Expense policy", "body": "Travel limit is 500 USD."}],
+        "expence",
+        1,
+    )
+    assert fuzzy_hits and fuzzy_hits[0].doc_id == 0
+    assert fuzzy_hits[0].ngram > 0
 
 
 def test_agent_runtime_executes_tool_and_stops():
