@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, File, Query, UploadFile
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.config import get_settings
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.common import MessageResponse
 from app.schemas.p2 import (
+    DraftAttachmentResponse,
     DraftCreateRequest,
     DraftResponse,
     DraftSubmitRequest,
@@ -76,6 +81,66 @@ def delete_draft(
     return MessageResponse(message="Draft deleted.")
 
 
+@router.post(
+    "/drafts/{draft_id}/attachments",
+    response_model=DraftAttachmentResponse,
+    status_code=201,
+)
+async def upload_draft_attachment(
+    draft_id: str,
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DraftAttachmentResponse:
+    settings = get_settings()
+    content = await file.read(settings.max_attachment_bytes + 1)
+    try:
+        attachment = email_draft_service.add_draft_attachment(
+            db,
+            user,
+            draft_id,
+            filename=file.filename,
+            content_type=file.content_type,
+            content=content,
+        )
+    finally:
+        await file.close()
+    return DraftAttachmentResponse(
+        **email_draft_service.serialize_draft_attachment(attachment)
+    )
+
+
+@router.get("/drafts/{draft_id}/attachments/{attachment_id}/download")
+def download_draft_attachment(
+    draft_id: str,
+    attachment_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    _draft, attachment = email_draft_service.get_draft_attachment_owned(
+        db, user, draft_id, attachment_id
+    )
+    filename = quote(attachment.filename or "attachment")
+    return Response(
+        content=attachment.content,
+        media_type=attachment.mime_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+        },
+    )
+
+
+@router.delete("/drafts/{draft_id}/attachments/{attachment_id}", response_model=MessageResponse)
+def delete_draft_attachment(
+    draft_id: str,
+    attachment_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    email_draft_service.delete_draft_attachment(db, user, draft_id, attachment_id)
+    return MessageResponse(message="Draft attachment deleted.")
+
+
 @router.get("/drafts/{draft_id}/preflight")
 def draft_preflight(
     draft_id: str,
@@ -103,7 +168,14 @@ def submit_draft(
         idempotency_key=payload.idempotency_key,
         confirm_warnings=payload.confirm_warnings,
     )
-    return DraftSubmitResponse(**result)
+    return DraftSubmitResponse(
+        draft=DraftResponse(**result["draft"]),
+        outbox=OutboxResponse(**result["outbox"]),
+        outbox_items=[
+            OutboxResponse(**item) for item in result.get("outbox_items", [])
+        ],
+        warnings=result.get("warnings", []),
+    )
 
 
 @router.get("/outbox", response_model=list[OutboxResponse])

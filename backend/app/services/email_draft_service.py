@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
+import logging
+import mimetypes
 import re
 from datetime import UTC, datetime, time, timedelta
+from pathlib import PurePosixPath
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.connectors.email.base import (
+    AttachmentInfo,
     AuthExpiredError,
     ConnectorError,
     OutgoingMessage,
@@ -19,16 +24,141 @@ from app.connectors.email.base import (
 from app.connectors.email.factory import account_context, build_connector, encrypt_credentials
 from app.core.config import get_settings
 from app.core.exceptions import AppError, ConflictError, NotFoundError
-from app.core.text import clean_text
+from app.core.text import clean_snippet, clean_text
 from app.core.time import utc_now
-from app.models.email import EmailAccount, EmailMessage
-from app.models.p2 import EmailDraft, OutboxItem
+from app.models.email import Attachment, EmailAccount, EmailMessage, EmailThread, MailboxFolder
+from app.models.p2 import DraftAttachment, EmailDraft, OutboxItem
 from app.models.user import User
 from app.schemas.p2 import DraftCreateRequest, DraftUpdateRequest
 from app.services import email_query_service
 from app.services.audit_service import record_audit
 from app.services.email_account_service import get_owned_account, list_accounts
 from app.services.model_service import run_task
+
+logger = logging.getLogger(__name__)
+_DRAFT_SUBJECT_PREFIX_RE = re.compile(
+    r"^\s*(re|fwd?|回复|转发)\s*[:：]\s*", re.IGNORECASE
+)
+
+
+def _normalize_draft_subject(subject: str) -> str:
+    value = " ".join((subject or "").split())
+    while True:
+        updated = _DRAFT_SUBJECT_PREFIX_RE.sub("", value, count=1).strip()
+        if updated == value:
+            break
+        value = updated
+    return value.lower()
+
+
+def _record_sent_message(
+    db: Session,
+    account: EmailAccount,
+    draft: EmailDraft,
+    item: OutboxItem,
+    provider_message_id: str | None,
+    draft_attachments: list[DraftAttachment],
+) -> tuple[str, str]:
+    """Persist the delivered message into the mailbox's sent folder and thread."""
+    now = utc_now()
+    folder = db.scalar(
+        select(MailboxFolder)
+        .where(
+            MailboxFolder.account_id == account.id,
+            MailboxFolder.role == "sent",
+        )
+        .order_by(MailboxFolder.created_at.asc())
+        .limit(1)
+    )
+    if folder is None:
+        folder = MailboxFolder(
+            account_id=account.id,
+            provider_folder_id="__local_sent__",
+            name="已发送",
+            role="sent",
+            unread_count=0,
+            is_selectable=True,
+        )
+        db.add(folder)
+        db.flush()
+    thread = db.get(EmailThread, draft.thread_id) if draft.thread_id else None
+    if thread is None or thread.account_id != account.id:
+        thread = EmailThread(
+            account_id=account.id,
+            provider_thread_id=f"local-sent:{item.id}",
+            subject_norm=_normalize_draft_subject(draft.subject),
+            message_count=0,
+            last_message_at=now,
+        )
+        db.add(thread)
+        db.flush()
+    stored_provider_id = (provider_message_id or f"local-sent:{item.id}")[:500]
+    message = db.scalar(
+        select(EmailMessage).where(
+            EmailMessage.account_id == account.id,
+            EmailMessage.provider_message_id == stored_provider_id,
+        )
+    )
+    if message is None:
+        rfc_message_id = None
+        if account.provider == "imap" and provider_message_id:
+            rfc_message_id = provider_message_id.strip("<>") or None
+        message = EmailMessage(
+            account_id=account.id,
+            thread_id=thread.id,
+            folder_id=folder.id,
+            provider_message_id=stored_provider_id,
+            rfc_message_id=rfc_message_id,
+            from_address=account.email_address,
+            from_name=account.display_name or account.email_address,
+            to_addresses=list(draft.to_addresses or []),
+            cc_addresses=list(draft.cc_addresses or []),
+            bcc_addresses=list(draft.bcc_addresses or []),
+            subject=draft.subject or "",
+            body_text=draft.body_text or "",
+            body_html=draft.body_html or "",
+            snippet=clean_snippet(draft.body_text or draft.subject or "", 240),
+            sent_at=now,
+            received_at=now,
+            labels=["SENT"],
+            flags=["\\Seen"],
+            is_read=True,
+            is_important=False,
+            has_attachments=bool(draft_attachments),
+        )
+        db.add(message)
+        db.flush()
+        for attachment in draft_attachments:
+            db.add(
+                Attachment(
+                    message_id=message.id,
+                    account_id=account.id,
+                    provider_attachment_id=None,
+                    filename=attachment.filename,
+                    mime_type=attachment.mime_type,
+                    size_bytes=attachment.size_bytes,
+                    sha256=attachment.sha256,
+                    content=attachment.content,
+                    scan_status="clean",
+                    extraction_status="skipped",
+                    extraction_error=None,
+                )
+            )
+        db.flush()
+    thread.message_count = int(
+        db.scalar(
+            select(func.count(EmailMessage.id)).where(
+                EmailMessage.thread_id == thread.id,
+                EmailMessage.deleted_at.is_(None),
+            )
+        )
+        or 0
+    )
+    thread.last_message_at = now
+    if not thread.subject_norm:
+        thread.subject_norm = _normalize_draft_subject(draft.subject)
+    return message.id, thread.id
+
 
 DRAFT_PROMPT = """Write an email draft for a busy employee.
 Match the context, tone and requested length. Keep it concise, specific and ready to send.
@@ -62,6 +192,17 @@ def _prefix_subject(subject: str, prefix: str) -> str:
     return f"{prefix} {value}".strip()
 
 
+def serialize_draft_attachment(attachment: DraftAttachment) -> dict[str, Any]:
+    return {
+        "id": attachment.id,
+        "filename": attachment.filename,
+        "mime_type": attachment.mime_type,
+        "size_bytes": attachment.size_bytes,
+        "sha256": attachment.sha256 or "",
+        "created_at": attachment.created_at,
+    }
+
+
 def serialize_draft(draft: EmailDraft) -> dict[str, Any]:
     return {
         "id": draft.id,
@@ -69,6 +210,7 @@ def serialize_draft(draft: EmailDraft) -> dict[str, Any]:
         "thread_id": draft.thread_id,
         "source_message_id": draft.source_message_id,
         "mode": draft.mode,
+        "send_mode": draft.send_mode or "single",
         "to_addresses": list(draft.to_addresses or []),
         "cc_addresses": list(draft.cc_addresses or []),
         "bcc_addresses": list(draft.bcc_addresses or []),
@@ -78,6 +220,9 @@ def serialize_draft(draft: EmailDraft) -> dict[str, Any]:
         "status": draft.status,
         "generated_by_ai": draft.generated_by_ai,
         "model": draft.model,
+        "attachments": [
+            serialize_draft_attachment(item) for item in (draft.attachments or [])
+        ],
         "created_at": draft.created_at,
         "updated_at": draft.updated_at,
     }
@@ -87,7 +232,10 @@ def serialize_outbox(item: OutboxItem) -> dict[str, Any]:
     return {
         "id": item.id,
         "draft_id": item.draft_id,
+        "message_id": item.message_id,
+        "thread_id": item.thread_id,
         "account_id": item.account_id,
+        "recipient_address": item.recipient_address,
         "idempotency_key": item.idempotency_key,
         "status": item.status,
         "attempts": item.attempts,
@@ -99,6 +247,134 @@ def serialize_outbox(item: OutboxItem) -> dict[str, Any]:
         "created_at": item.created_at,
         "updated_at": item.updated_at,
     }
+
+
+_BLOCKED_OUTGOING_EXTENSIONS = {
+    ".exe", ".dll", ".bat", ".cmd", ".ps1", ".sh", ".vbs", ".scr",
+    ".com", ".msi", ".jar", ".js", ".jse", ".wsf", ".lnk",
+}
+
+
+def _sanitize_attachment_filename(filename: str | None) -> str:
+    raw = str(filename or "").replace("\\", "/")
+    name = PurePosixPath(raw).name.strip()
+    return (name or "attachment")[:500]
+
+
+def _guess_attachment_mime(filename: str, content_type: str | None) -> str:
+    normalized = (content_type or "").split(";", 1)[0].strip().lower()
+    if normalized and normalized != "application/octet-stream":
+        return normalized[:255]
+    guessed, _encoding = mimetypes.guess_type(filename)
+    return (guessed or "application/octet-stream")[:255]
+
+
+def get_draft_attachment_owned(
+    db: Session, user: User, draft_id: str, attachment_id: str
+) -> tuple[EmailDraft, DraftAttachment]:
+    draft = get_draft_owned(db, user, draft_id)
+    attachment = db.get(DraftAttachment, attachment_id)
+    if (
+        attachment is None
+        or attachment.user_id != user.id
+        or attachment.draft_id != draft.id
+    ):
+        raise NotFoundError("Draft attachment not found.", code="draft_attachment_not_found")
+    return draft, attachment
+
+
+def add_draft_attachment(
+    db: Session,
+    user: User,
+    draft_id: str,
+    *,
+    filename: str | None,
+    content_type: str | None,
+    content: bytes,
+) -> DraftAttachment:
+    draft = get_draft_owned(db, user, draft_id)
+    if draft.status not in {"draft", "failed"}:
+        raise AppError(
+            "draft_not_editable",
+            "Only draft or failed drafts can add attachments.",
+            status_code=400,
+        )
+    data = bytes(content or b"")
+    settings = get_settings()
+    safe_name = _sanitize_attachment_filename(filename)
+    extension = PurePosixPath(safe_name.lower()).suffix
+    if not data:
+        raise AppError("attachment_empty", "Attachment is empty.", status_code=400)
+    if len(data) > settings.max_attachment_bytes:
+        raise AppError(
+            "attachment_too_large",
+            f"Attachment exceeds the {settings.max_attachment_bytes} byte limit.",
+            status_code=413,
+        )
+    if extension in _BLOCKED_OUTGOING_EXTENSIONS or data[:2] == b"MZ" or data[:4] == b"\x7fELF":
+        raise AppError(
+            "attachment_type_blocked",
+            "Executable attachments are not allowed.",
+            status_code=400,
+        )
+    count = int(
+        db.scalar(
+            select(func.count(DraftAttachment.id)).where(
+                DraftAttachment.draft_id == draft.id
+            )
+        )
+        or 0
+    )
+    if count >= settings.max_attachments_per_message:
+        raise AppError(
+            "too_many_attachments",
+            f"At most {settings.max_attachments_per_message} attachments are allowed per message.",
+            status_code=400,
+        )
+    attachment = DraftAttachment(
+        user_id=user.id,
+        draft_id=draft.id,
+        filename=safe_name,
+        mime_type=_guess_attachment_mime(safe_name, content_type),
+        size_bytes=len(data),
+        sha256=hashlib.sha256(data).hexdigest(),
+        content=data,
+    )
+    db.add(attachment)
+    record_audit(
+        db,
+        "email.draft_attachment_added",
+        actor=user,
+        resource_type="email_draft",
+        resource_id=draft.id,
+        details={"filename": safe_name, "size_bytes": len(data)},
+    )
+    db.commit()
+    db.refresh(attachment)
+    return attachment
+
+
+def delete_draft_attachment(
+    db: Session, user: User, draft_id: str, attachment_id: str
+) -> None:
+    draft, attachment = get_draft_attachment_owned(db, user, draft_id, attachment_id)
+    if draft.status not in {"draft", "failed"}:
+        raise AppError(
+            "draft_not_editable",
+            "Only draft or failed drafts can remove attachments.",
+            status_code=400,
+        )
+    filename = attachment.filename
+    db.delete(attachment)
+    record_audit(
+        db,
+        "email.draft_attachment_deleted",
+        actor=user,
+        resource_type="email_draft",
+        resource_id=draft.id,
+        details={"filename": filename},
+    )
+    db.commit()
 
 
 def _account_can_send(account: EmailAccount) -> bool:
@@ -169,6 +445,10 @@ def preflight_draft(
     if external:
         warnings.append(f"包含 {len(external)} 个外部域名收件人，请确认信息可以发送到外部：{', '.join(external[:5])}")
     settings = get_settings()
+    if draft.send_mode == "individual" and len(draft.to_addresses or []) > 1:
+        warnings.append(
+            f"将分别向 {len(draft.to_addresses)} 位收件人发送独立邮件（共 {len(draft.to_addresses)} 封）。"
+        )
     today = utc_now().date()
     start = datetime.combine(today, time.min, tzinfo=UTC)
     sent_today = int(
@@ -180,7 +460,12 @@ def preflight_draft(
         )
         or 0
     )
-    if sent_today >= settings.user_daily_send_limit:
+    recipient_units = (
+        len(draft.to_addresses or [])
+        if draft.send_mode == "individual" and len(draft.to_addresses or []) > 1
+        else 1
+    )
+    if sent_today + recipient_units > settings.user_daily_send_limit:
         raise AppError(
             "send_quota_exceeded",
             f"Daily send quota of {settings.user_daily_send_limit} messages reached.",
@@ -311,6 +596,7 @@ def create_draft(db: Session, user: User, payload: DraftCreateRequest) -> EmailD
         thread_id=thread_id,
         source_message_id=source.id if source else None,
         mode=payload.mode,
+        send_mode=payload.send_mode,
         to_addresses=to_addresses,
         cc_addresses=cc_addresses,
         bcc_addresses=bcc_addresses,
@@ -342,6 +628,8 @@ def update_draft(
     if draft.status not in {"draft", "failed"}:
         raise AppError("draft_not_editable", "Only draft or failed drafts can be edited.", status_code=400)
     changes = payload.model_dump(exclude_unset=True)
+    if "send_mode" in changes and changes["send_mode"] is not None:
+        draft.send_mode = changes["send_mode"]
     if "to" in changes and changes["to"] is not None:
         draft.to_addresses = _normalize_addresses(changes["to"])
     if "cc" in changes and changes["cc"] is not None:
@@ -401,7 +689,7 @@ def get_outbox_owned(db: Session, user: User, outbox_id: str) -> OutboxItem:
 
 
 def list_outbox(db: Session, user: User, *, limit: int = 50) -> list[OutboxItem]:
-    return list(
+    items = list(
         db.scalars(
             select(OutboxItem)
             .where(OutboxItem.user_id == user.id)
@@ -409,6 +697,32 @@ def list_outbox(db: Session, user: User, *, limit: int = 50) -> list[OutboxItem]
             .limit(limit)
         ).all()
     )
+    changed = False
+    for item in items:
+        if item.status != "sent" or item.message_id or not item.provider_message_id:
+            continue
+        provider_id = item.provider_message_id.strip()
+        message = db.scalar(
+            select(EmailMessage)
+            .where(
+                EmailMessage.account_id == item.account_id,
+                EmailMessage.deleted_at.is_(None),
+                or_(
+                    EmailMessage.provider_message_id == provider_id,
+                    EmailMessage.rfc_message_id.in_(
+                        [provider_id, provider_id.strip("<>")]
+                    ),
+                ),
+            )
+            .limit(1)
+        )
+        if message is not None:
+            item.message_id = message.id
+            item.thread_id = message.thread_id
+            changed = True
+    if changed:
+        db.commit()
+    return items
 
 
 def _persist_refreshed_credentials(
@@ -446,8 +760,24 @@ def process_outbox_item(db: Session, item: OutboxItem) -> OutboxItem:
             if source.rfc_message_id:
                 references.append(source.rfc_message_id)
             in_reply_to = source.rfc_message_id
+    to_addresses = (
+        [item.recipient_address]
+        if item.recipient_address
+        else list(draft.to_addresses or [])
+    )
+    draft_attachments = list(draft.attachments or [])
+    attachments = [
+        AttachmentInfo(
+            filename=attachment.filename,
+            mime_type=attachment.mime_type,
+            size_bytes=attachment.size_bytes,
+            sha256=attachment.sha256,
+            content=attachment.content,
+        )
+        for attachment in draft_attachments
+    ]
     outgoing = OutgoingMessage(
-        to_addresses=list(draft.to_addresses or []),
+        to_addresses=to_addresses,
         cc_addresses=list(draft.cc_addresses or []),
         bcc_addresses=list(draft.bcc_addresses or []),
         subject=draft.subject,
@@ -455,6 +785,7 @@ def process_outbox_item(db: Session, item: OutboxItem) -> OutboxItem:
         body_html=draft.body_html,
         in_reply_to=in_reply_to,
         references=references,
+        attachments=attachments,
     )
     item.attempts += 1
     context = account_context(account)
@@ -486,23 +817,64 @@ def process_outbox_item(db: Session, item: OutboxItem) -> OutboxItem:
         return item
     _persist_refreshed_credentials(account, context, original_credentials)
     draft_id = draft.id
-    draft.status = "sent"
+    sent_message_id: str | None = None
+    sent_thread_id: str | None = None
+    try:
+        with db.begin_nested():
+            sent_message_id, sent_thread_id = _record_sent_message(
+                db,
+                account,
+                draft,
+                item,
+                result.provider_message_id,
+                draft_attachments,
+            )
+        item.message_id = sent_message_id
+        item.thread_id = sent_thread_id
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "sent_message_record_failed",
+            extra={"outbox_id": item.id, "error": str(exc)[:300]},
+        )
+        item.warnings = [
+            *list(item.warnings or []),
+            "邮件已发送，但保存已发送邮件记录失败；发送记录仍保留在 Outbox。",
+        ]
     item.status = "sent"
     item.sent_at = utc_now()
     item.next_attempt_at = None
     item.last_error = None
     item.provider_message_id = result.provider_message_id
     item.updated_at = utc_now()
-    # Sent drafts are physically deleted; outbox history retains provider id.
+    # Detach this outbox item from the draft before checking for sibling items
+    # from a bulk (individual) send. The draft is deleted only after every
+    # outbox item has been sent; failed siblings keep the draft for retries.
     item.draft_id = None
-    db.delete(draft)
+    db.flush()
+    remaining = int(
+        db.scalar(
+            select(func.count(OutboxItem.id)).where(OutboxItem.draft_id == draft_id)
+        )
+        or 0
+    )
+    if remaining == 0:
+        db.delete(draft)
+    else:
+        draft.status = "submitted"
     record_audit(
         db,
         "outbox.sent",
         actor=None,
         resource_type="outbox",
         resource_id=item.id,
-        details={"draft_id": draft_id, "provider_message_id": result.provider_message_id},
+        details={
+            "draft_id": draft_id,
+            "provider_message_id": result.provider_message_id,
+            "recipient_address": item.recipient_address,
+            "attachments": len(attachments),
+            "message_id": item.message_id,
+            "thread_id": item.thread_id,
+        },
     )
     db.commit()
     return item
@@ -524,9 +896,18 @@ def submit_draft(
         )
     )
     if existing is not None:
+        existing_items = list(
+            db.scalars(
+                select(OutboxItem).where(
+                    OutboxItem.draft_id == draft.id,
+                    OutboxItem.status.in_(["queued", "sending", "sent"]),
+                )
+            ).all()
+        )
         return {
             "draft": serialize_draft(draft),
             "outbox": serialize_outbox(existing),
+            "outbox_items": [serialize_outbox(item) for item in existing_items],
             "warnings": list(existing.warnings or []),
         }
     if draft.status == "sent":
@@ -554,9 +935,18 @@ def submit_draft(
         )
     )
     if duplicate is not None:
+        duplicates = list(
+            db.scalars(
+                select(OutboxItem).where(
+                    OutboxItem.idempotency_key.like(f"{key}%"),
+                    OutboxItem.user_id == user.id,
+                )
+            ).all()
+        )
         return {
             "draft": serialize_draft(draft),
             "outbox": serialize_outbox(duplicate),
+            "outbox_items": [serialize_outbox(item) for item in duplicates] or [serialize_outbox(duplicate)],
             "warnings": list(duplicate.warnings or []),
         }
     if db.scalar(select(OutboxItem).where(OutboxItem.idempotency_key == key)) is not None:
@@ -564,18 +954,39 @@ def submit_draft(
             "Idempotency key is already used by another send request.",
             code="idempotency_key_conflict",
         )
-    item = OutboxItem(
-        user_id=user.id,
-        account_id=account.id,
-        draft_id=draft.id,
-        idempotency_key=key,
-        status="queued",
-        attempts=0,
-        max_attempts=3,
-        warnings=warnings,
-        approved_by=user.id,
-    )
-    db.add(item)
+    to_addresses = list(draft.to_addresses or [])
+    split_recipients = draft.send_mode == "individual" and len(to_addresses) > 1
+    recipients: list[str | None] = list(to_addresses) if split_recipients else [None]
+    items: list[OutboxItem] = []
+    for index, recipient in enumerate(recipients):
+        item_key = key
+        if split_recipients:
+            item_key = f"{key[:110]}:{index}"[:128]
+        candidate = db.scalar(
+            select(OutboxItem).where(OutboxItem.idempotency_key == item_key)
+        )
+        if candidate is not None and candidate.user_id != user.id:
+            raise ConflictError(
+                "Idempotency key is already used by another send request.",
+                code="idempotency_key_conflict",
+            )
+        if candidate is not None:
+            items.append(candidate)
+            continue
+        item = OutboxItem(
+            user_id=user.id,
+            account_id=account.id,
+            draft_id=draft.id,
+            recipient_address=recipient,
+            idempotency_key=item_key,
+            status="queued",
+            attempts=0,
+            max_attempts=3,
+            warnings=warnings,
+            approved_by=user.id,
+        )
+        db.add(item)
+        items.append(item)
     draft.status = "submitted"
     draft_snapshot = serialize_draft(draft)
     db.flush()
@@ -585,17 +996,29 @@ def submit_draft(
         actor=user,
         resource_type="email_draft",
         resource_id=draft.id,
-        details={"outbox_id": item.id, "warnings": len(warnings)},
+        details={
+            "outbox_ids": [item.id for item in items],
+            "bulk": split_recipients,
+            "warnings": len(warnings),
+        },
     )
     db.commit()
-    item = process_outbox_item(db, item)
-    if item.status == "sent":
+    processed: list[OutboxItem] = []
+    for item in items:
+        if item.status == "sent":
+            processed.append(item)
+        else:
+            processed.append(process_outbox_item(db, item))
+    if processed and all(item.status == "sent" for item in processed):
         draft_snapshot["status"] = "sent"
-    elif item.status == "failed":
+    elif any(item.status == "failed" for item in processed) and all(
+        item.status in {"sent", "failed"} for item in processed
+    ):
         draft_snapshot["status"] = "failed"
     return {
         "draft": draft_snapshot,
-        "outbox": serialize_outbox(item),
+        "outbox": serialize_outbox(processed[0]),
+        "outbox_items": [serialize_outbox(item) for item in processed],
         "warnings": warnings,
     }
 

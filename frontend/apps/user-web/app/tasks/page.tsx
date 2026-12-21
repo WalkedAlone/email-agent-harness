@@ -27,7 +27,7 @@ function isoValue(value: string): string | null {
 }
 
 function statusMeta(status: string): {
-  tone: "warning" | "success" | "neutral" | "danger";
+  tone: "warning" | "success" | "neutral" | "danger" | "info";
   label: string;
 } {
   switch (status) {
@@ -35,10 +35,27 @@ function statusMeta(status: string): {
       return { tone: "warning", label: "待确认" };
     case "confirmed":
       return { tone: "success", label: "已确认" };
+    case "completed":
+      return { tone: "info", label: "已完成" };
     case "dismissed":
       return { tone: "neutral", label: "已忽略" };
     default:
       return { tone: "neutral", label: status };
+  }
+}
+
+function taskStatusText(status: string): string {
+  switch (status) {
+    case "confirmed":
+      return "待办已确认";
+    case "completed":
+      return "待办已完成";
+    case "dismissed":
+      return "待办已忽略";
+    case "candidate":
+      return "待办已恢复为待确认";
+    default:
+      return "待办状态已更新";
   }
 }
 
@@ -94,7 +111,7 @@ export default function TasksPage() {
       const due = isoValue(dueMap[task.id] ?? "");
       if (due) body.due_at = due;
       await createApiClient().updateExtractedTask(token, task.id, body);
-      toast.success(nextStatus === "confirmed" ? "待办已确认" : "待办已忽略");
+      toast.success(taskStatusText(nextStatus));
       await load();
     } catch (caught) {
       toast.error("更新失败", caught instanceof Error ? caught.message : t("loadFailed"));
@@ -295,6 +312,7 @@ export default function TasksPage() {
                 ["", "全部"],
                 ["candidate", "待确认"],
                 ["confirmed", "已确认"],
+                ["completed", "已完成"],
                 ["dismissed", "已忽略"],
               ] as const
             ).map(([value, label]) => (
@@ -375,23 +393,59 @@ export default function TasksPage() {
                           }
                         />
                       </Field>
-                      <Button
-                        size="sm"
-                        icon="check"
-                        disabled={busy}
-                        onClick={() => void updateTask(task, "confirmed")}
-                      >
-                        确认
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        icon="x"
-                        disabled={busy}
-                        onClick={() => void updateTask(task, "dismissed")}
-                      >
-                        忽略
-                      </Button>
+                      {task.status === "candidate" ? (
+                        <Button
+                          size="sm"
+                          icon="check"
+                          disabled={busy}
+                          onClick={() => void updateTask(task, "confirmed")}
+                        >
+                          确认
+                        </Button>
+                      ) : null}
+                      {task.status === "confirmed" ? (
+                        <Button
+                          size="sm"
+                          icon="check-circle"
+                          disabled={busy}
+                          onClick={() => void updateTask(task, "completed")}
+                        >
+                          完成
+                        </Button>
+                      ) : null}
+                      {task.status === "completed" ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon="rotate-ccw"
+                          disabled={busy}
+                          onClick={() => void updateTask(task, "confirmed")}
+                        >
+                          重新打开
+                        </Button>
+                      ) : null}
+                      {task.status === "dismissed" ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon="rotate-ccw"
+                          disabled={busy}
+                          onClick={() => void updateTask(task, "candidate")}
+                        >
+                          恢复待确认
+                        </Button>
+                      ) : null}
+                      {task.status !== "dismissed" && task.status !== "completed" ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon="x"
+                          disabled={busy}
+                          onClick={() => void updateTask(task, "dismissed")}
+                        >
+                          忽略
+                        </Button>
+                      ) : null}
                       <Button
                         size="sm"
                         variant="danger-soft"

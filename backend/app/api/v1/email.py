@@ -45,6 +45,7 @@ from app.schemas.email import (
     SyncResponse,
     ThreadDetailResponse,
     ThreadItemResponse,
+    ThreadReadResponse,
     ThreadSummaryResponse,
     TriageExampleResponse,
     TriageFeedbackRequest,
@@ -316,6 +317,15 @@ def get_thread(
     db: Session = Depends(get_db),
 ) -> ThreadDetailResponse:
     return ThreadDetailResponse(**email_query_service.get_thread_detail(db, user, thread_id))
+
+
+@router.post("/threads/{thread_id}/read", response_model=ThreadReadResponse)
+def mark_thread_read(
+    thread_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ThreadReadResponse:
+    return ThreadReadResponse(**email_query_service.mark_thread_read(db, user, thread_id))
 
 
 @router.get("/messages", response_model=list[MessageSummaryResponse])

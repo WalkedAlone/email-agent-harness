@@ -376,6 +376,14 @@ svg {
   margin-bottom: 16px;
 }
 
+.mb-5 {
+  margin-bottom: 20px;
+}
+
+.mb-6 {
+  margin-bottom: 24px;
+}
+
 .mt-0 {
   margin-top: 0;
 }

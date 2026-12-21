@@ -8,6 +8,7 @@ import re
 import zipfile
 from datetime import UTC, datetime, time
 from pathlib import PurePosixPath
+from types import SimpleNamespace
 from typing import Any
 from xml.etree import ElementTree
 
@@ -278,6 +279,69 @@ def _extract_pdf_with_ocr(
     )
 
 
+def extract_content_text(
+    db: Session,
+    *,
+    user: User,
+    filename: str,
+    mime_type: str,
+    content: bytes,
+    account_id: str | None = None,
+) -> tuple[str, int, str, str | None]:
+    """Extract text from arbitrary uploaded bytes using the attachment pipeline."""
+    settings = get_settings()
+    scan_status, scan_error = _scan_attachment(filename, content)
+    if scan_error:
+        status = "rejected" if scan_status == "rejected" else "no_content"
+        return "", 0, status, scan_error
+    ext = _extension(filename)
+    proxy = SimpleNamespace(account_id=account_id, filename=filename, mime_type=mime_type)
+    try:
+        if ext in TEXT_EXTENSIONS:
+            text, pages = _extract_text_file(content), 1
+        elif ext == ".pdf":
+            try:
+                text, pages = _extract_pdf(content, settings.ocr_max_pages)
+            except AttachmentExtractionError as exc:
+                if exc.status != "needs_ocr":
+                    raise
+                text, pages = _extract_with_ocr(
+                    db,
+                    user=user,
+                    attachment=proxy,  # type: ignore[arg-type]
+                    content=content,
+                )
+                if not text:
+                    raise AttachmentExtractionError(
+                        "OCR service returned no text for the PDF.", "needs_ocr"
+                    ) from exc
+        elif ext == ".docx":
+            text, pages = _extract_docx(content)
+        elif ext == ".xlsx":
+            text, pages = _extract_xlsx(content)
+        elif ext == ".pptx":
+            text, pages = _extract_pptx(content)
+        elif ext in IMAGE_EXTENSIONS:
+            text, pages = _extract_image(
+                db,
+                user=user,
+                attachment=proxy,  # type: ignore[arg-type]
+                content=content,
+            )
+        else:
+            raise AttachmentExtractionError(
+                "Unsupported file format for AI reading.", "unsupported"
+            )
+        truncated = text[: settings.attachment_extract_chars]
+        return truncated, pages, "extracted" if truncated else "empty", None
+    except AppError:
+        raise
+    except AttachmentExtractionError as exc:
+        return "", 0, exc.status, str(exc)[:1000]
+    except (zipfile.BadZipFile, ElementTree.ParseError, ValueError, OSError) as exc:
+        return "", 0, "failed", str(exc)[:1000]
+
+
 def extract_attachment(
     db: Session,
     user: User,
@@ -376,6 +440,41 @@ def extract_attachment(
         attachment.extracted_at = utc_now()
     db.commit()
     return attachment
+
+
+def get_attachment_download(
+    db: Session, user: User, attachment_id: str
+) -> tuple[Attachment, bytes]:
+    attachment, _message = get_attachment_owned(db, user, attachment_id)
+    if attachment.content is None:
+        try:
+            from app.services import email_sync_service
+
+            refreshed = email_sync_service.refresh_attachment_content(db, user, attachment.id)
+            if refreshed is not None:
+                attachment = refreshed
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "attachment_download_fetch_failed",
+                extra={"attachment_id": attachment.id, "error": str(exc)[:300]},
+            )
+    if attachment.content is None:
+        raise AppError(
+            "attachment_content_unavailable",
+            "Attachment content is not available. It may be metadata-only, expired, or still downloading from the mailbox.",
+            status_code=404,
+        )
+    content = bytes(attachment.content)
+    record_audit(
+        db,
+        "email.attachment_downloaded",
+        actor=user,
+        resource_type="attachment",
+        resource_id=attachment.id,
+        details={"filename": attachment.filename, "size_bytes": len(content)},
+    )
+    db.commit()
+    return attachment, content
 
 
 def serialize_attachment(attachment: Attachment) -> dict[str, Any]:

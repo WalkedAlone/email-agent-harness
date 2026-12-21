@@ -104,6 +104,28 @@ export default function InboxPage() {
   }, []);
 
   useEffect(() => {
+    const handleThreadRead = (event: Event) => {
+      const threadId = (event as CustomEvent<{ threadId?: string }>).detail?.threadId;
+      if (!threadId) return;
+      setThreads((items) =>
+        items.map((thread) =>
+          thread.id === threadId
+            ? {
+                ...thread,
+                unread_count: 0,
+                latest_message: thread.latest_message
+                  ? { ...thread.latest_message, is_read: true }
+                  : thread.latest_message,
+              }
+            : thread,
+        ),
+      );
+    };
+    window.addEventListener("harness:thread-read", handleThreadRead);
+    return () => window.removeEventListener("harness:thread-read", handleThreadRead);
+  }, []);
+
+  useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         void loadThreads(selectedAccount, unreadOnly, true);

@@ -8,11 +8,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, EmailStr, Field
 
 DraftMode = Literal["new", "reply", "reply_all", "forward"]
+DraftSendMode = Literal["single", "individual"]
 
 
 class DraftCreateRequest(BaseModel):
     account_id: str | None = None
     mode: DraftMode = "new"
+    send_mode: DraftSendMode = "single"
     source_message_id: str | None = None
     to: list[EmailStr] = []
     cc: list[EmailStr] = []
@@ -27,6 +29,7 @@ class DraftCreateRequest(BaseModel):
 
 
 class DraftUpdateRequest(BaseModel):
+    send_mode: DraftSendMode | None = None
     to: list[EmailStr] | None = None
     cc: list[EmailStr] | None = None
     bcc: list[EmailStr] | None = None
@@ -35,12 +38,22 @@ class DraftUpdateRequest(BaseModel):
     body_html: str | None = None
 
 
+class DraftAttachmentResponse(BaseModel):
+    id: str
+    filename: str
+    mime_type: str
+    size_bytes: int
+    sha256: str = ""
+    created_at: datetime
+
+
 class DraftResponse(BaseModel):
     id: str
     account_id: str
     thread_id: str | None = None
     source_message_id: str | None = None
     mode: str
+    send_mode: str = "single"
     to_addresses: list[str] = []
     cc_addresses: list[str] = []
     bcc_addresses: list[str] = []
@@ -50,6 +63,7 @@ class DraftResponse(BaseModel):
     status: str
     generated_by_ai: bool = False
     model: str | None = None
+    attachments: list[DraftAttachmentResponse] = []
     created_at: datetime
     updated_at: datetime
 
@@ -62,7 +76,10 @@ class DraftSubmitRequest(BaseModel):
 class OutboxResponse(BaseModel):
     id: str
     draft_id: str | None = None
+    message_id: str | None = None
+    thread_id: str | None = None
     account_id: str
+    recipient_address: str | None = None
     idempotency_key: str
     status: str
     attempts: int
@@ -78,6 +95,7 @@ class OutboxResponse(BaseModel):
 class DraftSubmitResponse(BaseModel):
     draft: DraftResponse
     outbox: OutboxResponse
+    outbox_items: list[OutboxResponse] = []
     warnings: list[str] = []
 
 
@@ -222,7 +240,7 @@ class ExtractionListResponse(BaseModel):
 
 
 class ExtractionUpdateRequest(BaseModel):
-    status: Literal["candidate", "confirmed", "dismissed"]
+    status: Literal["candidate", "confirmed", "completed", "dismissed"]
     title: str | None = Field(default=None, max_length=500)
     description: str | None = None
     due_at: datetime | None = None

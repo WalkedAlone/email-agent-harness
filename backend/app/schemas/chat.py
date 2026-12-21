@@ -41,6 +41,32 @@ class ChatConversationResponse(BaseModel):
     updated_at: datetime
 
 
+class ChatFileResponse(BaseModel):
+    id: str
+    filename: str
+    mime_type: str
+    size_bytes: int
+    sha256: str = ""
+    source: str = "upload"
+    extraction_status: str
+    extraction_error: str | None = None
+    page_count: int = 0
+    text_chars: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class ChatFileReference(BaseModel):
+    id: str
+    filename: str
+    mime_type: str = "application/octet-stream"
+    size_bytes: int = 0
+    source: str = "upload"
+    extraction_status: str = "extracted"
+    page_count: int = 0
+    text_chars: int = 0
+
+
 class ChatMessageResponse(BaseModel):
     id: str
     conversation_id: str
@@ -49,6 +75,8 @@ class ChatMessageResponse(BaseModel):
     citations: list[Citation] = []
     referenced_message_ids: list[str] = []
     referenced_messages: list[Citation] = []
+    referenced_file_ids: list[str] = []
+    referenced_files: list[ChatFileReference] = []
     model: str | None = None
     usage: ModelUsageResponse | None = None
     created_at: datetime
@@ -61,6 +89,7 @@ class ChatConversationDetailResponse(ChatConversationResponse):
 class ChatSendRequest(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
     reference_message_ids: list[str] = Field(default_factory=list)
+    reference_file_ids: list[str] = Field(default_factory=list)
     scope: SearchScope | None = None
     account_ids: list[str] | None = None
     save_to_long_term_memory: bool = False
@@ -72,6 +101,7 @@ class ChatSendResponse(BaseModel):
     assistant_message: ChatMessageResponse
     citations: list[Citation] = []
     referenced_messages: list[Citation] = []
+    referenced_files: list[ChatFileReference] = []
     context_usage: dict[str, Any] | None = None
     model: str | None = None
     usage: ModelUsageResponse | None = None

@@ -32,6 +32,7 @@ const NAV_GROUPS: Array<{ titleKey: string; items: NavItem[] }> = [
       { href: "/inbox", labelKey: "navInbox", icon: "inbox" },
       { href: "/search", labelKey: "navSearch", icon: "search" },
       { href: "/drafts", labelKey: "navDrafts", icon: "pen" },
+      { href: "/contacts", labelKey: "navContacts", icon: "users" },
     ],
   },
   {
@@ -59,6 +60,7 @@ const ROUTE_TITLES: Array<[string, string]> = [
   ["/accounts", "邮箱账号"],
   ["/search", "搜索与问答"],
   ["/drafts", "草稿与发件"],
+  ["/contacts", "联系人与分组"],
   ["/rules", "自动规则"],
   ["/tasks", "待办与日程"],
   ["/models", "模型设置"],

@@ -3,7 +3,8 @@
 from app.db.base import Base
 from app.models.audit import AuditLog
 from app.models.auth import BootstrapState, Invite, RefreshToken
-from app.models.chat import ChatConversation, ChatMemory, ChatMessage
+from app.models.chat import ChatConversation, ChatFile, ChatMemory, ChatMessage
+from app.models.contact import ContactGroup, ContactGroupMember, EmailContact
 from app.models.email import (
     Attachment,
     EmailAccount,
@@ -14,6 +15,7 @@ from app.models.email import (
 )
 from app.models.p2 import (
     AutomationRule,
+    DraftAttachment,
     EmailDraft,
     ExtractedEvent,
     ExtractedTask,
@@ -36,11 +38,16 @@ __all__ = [
     "Base",
     "BootstrapState",
     "ChatConversation",
+    "ChatFile",
     "ChatMemory",
     "ChatMessage",
+    "ContactGroup",
+    "ContactGroupMember",
     "DataTombstone",
     "DeletionJob",
+    "DraftAttachment",
     "EmailAccount",
+    "EmailContact",
     "EmailDraft",
     "EmailMessage",
     "EmailThread",

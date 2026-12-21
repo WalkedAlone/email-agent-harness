@@ -81,6 +81,7 @@ class OutgoingMessage:
     body_html: str = ""
     in_reply_to: str | None = None
     references: list[str] = field(default_factory=list)
+    attachments: list[AttachmentInfo] = field(default_factory=list)
 
 
 @dataclass

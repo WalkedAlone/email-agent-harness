@@ -5,6 +5,8 @@ import {
   type ChatContextUsage,
   type ChatConversation,
   type ChatConversationDetail,
+  type ChatFile,
+  type ChatFileReference,
   type ChatMemory,
   type ChatMessage,
 } from "@harness/api-client";
@@ -15,6 +17,7 @@ import {
   Callout,
   Icon,
   cn,
+  formatBytes,
   formatDateTime,
   useConfirm,
   useToast,
@@ -39,6 +42,40 @@ interface ReferenceCandidate {
 }
 
 const MAX_REFERENCES = 10;
+const MAX_REFERENCE_FILES = 10;
+
+function filesFromConversation(detail: ChatConversationDetail): ChatFileReference[] {
+  const source = [...detail.messages]
+    .reverse()
+    .find((message) => (message.referenced_files?.length ?? 0) > 0);
+  if (!source) return [];
+  const seen = new Set<string>();
+  const result: ChatFileReference[] = [];
+  for (const file of source.referenced_files) {
+    if (seen.has(file.id)) continue;
+    seen.add(file.id);
+    result.push(file);
+    if (result.length >= MAX_REFERENCE_FILES) break;
+  }
+  return result;
+}
+
+function fileExtractionLabel(status: string): string {
+  switch (status) {
+    case "extracted":
+      return "已提取文本";
+    case "needs_ocr":
+      return "需 OCR";
+    case "empty":
+      return "未识别到文本";
+    case "failed":
+      return "提取失败";
+    case "unsupported":
+      return "不支持读取";
+    default:
+      return status || "待处理";
+  }
+}
 
 function referencesFromConversation(detail: ChatConversationDetail): ChatReference[] {
   if (detail.kind === "email") return [];
@@ -111,7 +148,15 @@ export function ChatDialog({
   const [input, setInput] = useState("");
   const [saveToMemory, setSaveToMemory] = useState(false);
   const [references, setReferences] = useState<ChatReference[]>([]);
+  const [fileReferences, setFileReferences] = useState<ChatFileReference[]>([]);
   const [contextUsage, setContextUsage] = useState<ChatContextUsage | null>(null);
+  const [filePickerOpen, setFilePickerOpen] = useState(false);
+  const [fileQuery, setFileQuery] = useState("");
+  const [fileLibrary, setFileLibrary] = useState<ChatFile[]>([]);
+  const [filePickerBusy, setFilePickerBusy] = useState(false);
+  const [fileUploadBusy, setFileUploadBusy] = useState(false);
+  const [fileError, setFileError] = useState("");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const [pickerResults, setPickerResults] = useState<ReferenceCandidate[]>([]);
@@ -134,12 +179,17 @@ export function ChatDialog({
     setSaveToMemory(false);
     setSideTab("conversations");
     setReferences(initialReferences.slice(0, MAX_REFERENCES));
+    setFileReferences([]);
     setContextUsage(null);
     setPickerOpen(false);
     setPickerQuery("");
     setPickerResults([]);
     setPickerSelected([]);
     setPickerError("");
+    setFilePickerOpen(false);
+    setFileQuery("");
+    setFileLibrary([]);
+    setFileError("");
     setActive(null);
     const token = requireAccessToken();
     if (!token) return;
@@ -161,6 +211,7 @@ export function ChatDialog({
         .then((detail) => {
           setActive(detail);
           setReferences(referencesFromConversation(detail));
+          setFileReferences(filesFromConversation(detail));
         })
         .catch((caught) => {
           setError(caught instanceof Error ? caught.message : "加载对话失败");
@@ -211,8 +262,10 @@ export function ChatDialog({
       const detail = await createApiClient().chatConversation(token, conversationId);
       setActive(detail);
       setReferences(referencesFromConversation(detail));
+      setFileReferences(filesFromConversation(detail));
       setContextUsage(null);
       setPickerOpen(false);
+      setFilePickerOpen(false);
       setSideTab("conversations");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "加载对话失败");
@@ -227,12 +280,17 @@ export function ChatDialog({
     setError("");
     setSaveToMemory(false);
     setReferences(initialReferences.slice(0, MAX_REFERENCES));
+    setFileReferences([]);
     setContextUsage(null);
     setPickerOpen(false);
     setPickerQuery("");
     setPickerResults([]);
     setPickerSelected([]);
     setPickerError("");
+    setFilePickerOpen(false);
+    setFileQuery("");
+    setFileLibrary([]);
+    setFileError("");
     setSideTab("conversations");
   }
 
@@ -367,6 +425,106 @@ export function ChatDialog({
     }
   }
 
+  function addFileReference(file: ChatFile | ChatFileReference) {
+    setFileReferences((current) => {
+      if (current.some((item) => item.id === file.id)) return current;
+      if (current.length >= MAX_REFERENCE_FILES) {
+        toast.warning(`最多引用 ${MAX_REFERENCE_FILES} 个文件`, "请先移除部分已引用文件。");
+        return current;
+      }
+      return [
+        ...current,
+        {
+          id: file.id,
+          filename: file.filename,
+          mime_type: file.mime_type,
+          size_bytes: file.size_bytes,
+          source: file.source,
+          extraction_status: file.extraction_status,
+          page_count: file.page_count,
+          text_chars: file.text_chars,
+        },
+      ];
+    });
+  }
+
+  async function loadFileLibrary(queryText = fileQuery) {
+    const token = getAccessToken();
+    if (!token) return;
+    setFilePickerBusy(true);
+    setFileError("");
+    try {
+      const list = await createApiClient().chatFiles(token, queryText.trim() || undefined);
+      setFileLibrary(list);
+    } catch (caught) {
+      setFileError(caught instanceof Error ? caught.message : "加载本地文件失败");
+    } finally {
+      setFilePickerBusy(false);
+    }
+  }
+
+  function toggleFileReferencePicker() {
+    if (filePickerOpen) {
+      setFilePickerOpen(false);
+      return;
+    }
+    setFilePickerOpen(true);
+    setPickerOpen(false);
+    setFileError("");
+    void loadFileLibrary(fileQuery);
+  }
+
+  async function uploadChatFiles(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    const token = getAccessToken();
+    if (!token) return;
+    setFileUploadBusy(true);
+    setFileError("");
+    let uploadedCount = 0;
+    try {
+      const client = createApiClient();
+      for (const file of Array.from(files)) {
+        try {
+          const stored = await client.uploadChatFile(token, file);
+          uploadedCount += 1;
+          setFileLibrary((items) => [stored, ...items.filter((item) => item.id !== stored.id)]);
+          addFileReference(stored);
+        } catch (caught) {
+          const detail = caught instanceof Error ? caught.message : "上传失败";
+          setFileError(`文件 ${file.name} 上传失败：${detail}`);
+          toast.error(`文件 ${file.name} 上传失败`, detail);
+        }
+      }
+      if (uploadedCount > 0) {
+        toast.success(`已上传 ${uploadedCount} 个文件`, "已保存到本地文件库并自动加入引用。");
+        await loadFileLibrary(fileQuery);
+      }
+    } finally {
+      setFileUploadBusy(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
+  async function deleteLibraryFile(file: ChatFile) {
+    const token = getAccessToken();
+    if (!token) return;
+    const ok = await confirm({
+      title: `删除本地文件“${file.filename}”？`,
+      description: "删除后需重新上传才能引用。",
+      confirmLabel: "删除",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await createApiClient().deleteChatFile(token, file.id);
+      setFileLibrary((items) => items.filter((item) => item.id !== file.id));
+      setFileReferences((items) => items.filter((item) => item.id !== file.id));
+      toast.success("本地文件已删除", file.filename);
+    } catch (caught) {
+      toast.error("删除文件失败", caught instanceof Error ? caught.message : undefined);
+    }
+  }
+
   function addReferenceCandidate(candidate: ReferenceCandidate) {
     setReferences((current) => {
       if (current.some((item) => item.id === candidate.message_id)) return current;
@@ -470,6 +628,7 @@ export function ChatDialog({
       return;
     }
     setPickerOpen(true);
+    setFilePickerOpen(false);
     setPickerError("");
     if (!pickerQuery.trim()) {
       void loadReferenceCandidates("");
@@ -506,12 +665,16 @@ export function ChatDialog({
       const sent = await client.sendChatMessage(token, conversationId, {
         content,
         reference_message_ids: references.map((item) => item.id),
+        reference_file_ids: fileReferences.map((item) => item.id),
         save_to_long_term_memory: saveToMemory,
         ...(isEmailConversation
           ? {}
           : { scope: conversationScope, account_ids: conversationAccountIds }),
       });
       setContextUsage(sent.context_usage ?? null);
+      setFileReferences(
+        (sent.referenced_files ?? []).slice(0, MAX_REFERENCE_FILES),
+      );
       if (!isEmailConversation && sent.referenced_messages?.length) {
         const seen = new Set<string>();
         const nextReferences: ChatReference[] = [];
@@ -849,6 +1012,13 @@ export function ChatDialog({
                   <Icon name="sparkles" size={12} />
                   长期记忆：{enabledMemoryCount} 条已启用
                 </span>
+                {contextUsage && (contextUsage.referenced_file_count ?? 0) > 0 ? (
+                  <span>
+                    <Icon name="paperclip" size={12} />
+                    引用文件：{contextUsage.referenced_file_count} 个 ·{" "}
+                    {contextUsage.file_context_tokens ?? 0} tokens
+                  </span>
+                ) : null}
               </div>
             </div>
             <div className="flex gap-1 items-center">
@@ -887,9 +1057,9 @@ export function ChatDialog({
                 <p>
                   {isEmailContext
                     ? "AI 会读取当前邮件内容与手动添加的引用邮件，并结合长期记忆和完整历史回答；在下方继续追问即可。"
-                    : references.length > 0
-                      ? `已引用 ${references.length} 封邮件，输入问题即可开始问答（最多引用 ${MAX_REFERENCES} 封）。`
-                      : "直接输入问题：AI 会自动检索相关邮件并给出带引用的回答，支持连续追问；也可在下方手动添加引用邮件。"}
+                    : references.length > 0 || fileReferences.length > 0
+                      ? `已引用 ${references.length} 封邮件、${fileReferences.length} 个文件，输入问题即可开始问答。`
+                      : "直接输入问题：AI 会自动检索相关邮件并给出带引用的回答，支持连续追问；也可在下方添加引用邮件、本地文件或从电脑上传文件。"}
                 </p>
               </div>
             ) : (
@@ -950,6 +1120,21 @@ export function ChatDialog({
                         )}
                       </div>
                     ) : null}
+                    {(message.referenced_files?.length ?? 0) > 0 ? (
+                      <div className="chat-citations">
+                        <span className="text-xs text-muted">
+                          引用文件 {message.referenced_files.length}:
+                        </span>
+                        {message.referenced_files.map((file) => (
+                          <span key={file.id} className="chat-citation-item">
+                            <Icon name="paperclip" size={12} />
+                            <span className="truncate" style={{ maxWidth: 190 }}>
+                              {file.filename}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
                     {!isUser ? (
                       <div className="chat-message-actions">
                         <button
@@ -978,18 +1163,29 @@ export function ChatDialog({
           <div className="chat-composer">
             <div className="chat-ref-head">
               <span className="text-xs text-muted">
-                引用邮件 {references.length}/{MAX_REFERENCES}
+                引用邮件 {references.length}/{MAX_REFERENCES} · 引用文件{" "}
+                {fileReferences.length}/{MAX_REFERENCE_FILES}
               </span>
-              <button
-                type="button"
-                className="chat-link-btn"
-                onClick={toggleReferencePicker}
-              >
-                <Icon name={pickerOpen ? "x" : "plus"} size={12} />
-                {pickerOpen ? "收起选择器" : "手动添加邮件"}
-              </button>
+              <div className="flex gap-2 items-center wrap">
+                <button
+                  type="button"
+                  className="chat-link-btn"
+                  onClick={toggleReferencePicker}
+                >
+                  <Icon name={pickerOpen ? "x" : "plus"} size={12} />
+                  {pickerOpen ? "收起邮件选择器" : "手动添加邮件"}
+                </button>
+                <button
+                  type="button"
+                  className="chat-link-btn"
+                  onClick={toggleFileReferencePicker}
+                >
+                  <Icon name={filePickerOpen ? "x" : "paperclip"} size={12} />
+                  {filePickerOpen ? "收起文件选择器" : "添加本地文件"}
+                </button>
+              </div>
             </div>
-            {references.length > 0 ? (
+            {references.length > 0 || fileReferences.length > 0 ? (
               <div className="chat-references">
                 {references.map((reference) => (
                   <span key={reference.id} className="chat-ref-chip">
@@ -1009,12 +1205,31 @@ export function ChatDialog({
                     </button>
                   </span>
                 ))}
+                {fileReferences.map((file) => (
+                  <span key={`file-${file.id}`} className="chat-ref-chip">
+                    <Icon name="paperclip" size={12} />
+                    <span className="truncate" style={{ maxWidth: 170 }}>
+                      {file.filename}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="移除引用文件"
+                      onClick={() =>
+                        setFileReferences((items) =>
+                          items.filter((item) => item.id !== file.id),
+                        )
+                      }
+                    >
+                      <Icon name="x" size={12} />
+                    </button>
+                  </span>
+                ))}
               </div>
             ) : (
               <div className="text-xs text-faint">
                 {isEmailContext || active?.kind === "email"
-                  ? "当前对话已绑定邮件上下文，也可手动添加其他邮件作为引用"
-                  : "未手动引用邮件时，将自动检索相关邮件（最多 10 封）；也可手动添加引用邮件"}
+                  ? "当前对话已绑定邮件上下文，也可手动添加邮件或本地文件作为引用"
+                  : "未手动引用邮件时，将自动检索相关邮件（最多 10 封）；也可手动添加邮件、本地文件或从电脑上传文件"}
               </div>
             )}
             {pickerOpen ? (
@@ -1100,6 +1315,97 @@ export function ChatDialog({
                     </Button>
                   </div>
                 ) : null}
+              </div>
+            ) : null}
+            {filePickerOpen ? (
+              <div className="chat-ref-picker">
+                <div className="chat-ref-picker-search">
+                  <input
+                    className="input input-sm grow"
+                    value={fileQuery}
+                    onChange={(event) => setFileQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void loadFileLibrary(fileQuery);
+                      }
+                    }}
+                    placeholder="搜索已保存的本地文件…"
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon="search"
+                    loading={filePickerBusy}
+                    onClick={() => void loadFileLibrary(fileQuery)}
+                  >
+                    搜索
+                  </Button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    style={{ display: "none" }}
+                    onChange={(event) => void uploadChatFiles(event.target.files)}
+                  />
+                  <Button
+                    size="sm"
+                    icon="upload"
+                    loading={fileUploadBusy}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    从电脑上传
+                  </Button>
+                </div>
+                <p className="text-xs text-faint" style={{ margin: 0 }}>
+                  可引用下方已保存的本地文件，也可从本机电脑上传 PDF、Word、Excel、PPT、TXT、CSV、图片（OCR）等文件；上传后自动保存并加入引用，单个文件不超过 25MB。
+                </p>
+                {fileError ? <div className="field-error">{fileError}</div> : null}
+                <div className="chat-ref-results">
+                  {filePickerBusy ? (
+                    <p className="text-xs text-muted">正在加载本地文件…</p>
+                  ) : fileLibrary.length === 0 ? (
+                    <p className="text-xs text-muted">
+                      暂无本地文件，点击“从电脑上传”添加。
+                    </p>
+                  ) : (
+                    fileLibrary.map((file) => {
+                      const added = fileReferences.some((item) => item.id === file.id);
+                      return (
+                        <div key={file.id} className="chat-ref-result">
+                          <div className="grow">
+                            <div className="chat-ref-result-title">{file.filename}</div>
+                            <div className="chat-ref-result-meta">
+                              {formatBytes(file.size_bytes)} · {file.mime_type} ·{" "}
+                              {fileExtractionLabel(file.extraction_status)}
+                              {file.text_chars > 0 ? ` · ${file.text_chars} 字符` : ""}
+                            </div>
+                            {file.extraction_error ? (
+                              <div className="chat-ref-result-snippet">
+                                {file.extraction_error}
+                              </div>
+                            ) : null}
+                          </div>
+                          <Button
+                            size="sm"
+                            variant={added ? "ghost" : "secondary"}
+                            disabled={added}
+                            onClick={() => addFileReference(file)}
+                          >
+                            {added ? "已引用" : "引用"}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger-soft"
+                            icon="trash"
+                            aria-label={`删除本地文件 ${file.filename}`}
+                            onClick={() => void deleteLibraryFile(file)}
+                          />
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
               </div>
             ) : null}
             <textarea

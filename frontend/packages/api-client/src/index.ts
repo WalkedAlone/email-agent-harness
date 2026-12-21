@@ -238,6 +238,32 @@ export interface ChatConversation {
   updated_at: string;
 }
 
+export interface ChatFile {
+  id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256: string;
+  source: string;
+  extraction_status: string;
+  extraction_error: string | null;
+  page_count: number;
+  text_chars: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatFileReference {
+  id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  source: string;
+  extraction_status: string;
+  page_count: number;
+  text_chars: number;
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;
@@ -246,6 +272,8 @@ export interface ChatMessage {
   citations: Citation[];
   referenced_message_ids: string[];
   referenced_messages: Citation[];
+  referenced_file_ids: string[];
+  referenced_files: ChatFileReference[];
   model: string | null;
   usage: ModelUsage | null;
   created_at: string;
@@ -274,11 +302,13 @@ export interface ChatContextUsage {
   system_tokens: number;
   memory_tokens: number;
   email_context_tokens: number;
+  file_context_tokens?: number;
   history_tokens: number;
   history_messages_included: number;
   history_messages_total: number;
   history_truncated: boolean;
   referenced_email_count: number;
+  referenced_file_count?: number;
 }
 
 export interface ChatSendResult {
@@ -287,6 +317,7 @@ export interface ChatSendResult {
   assistant_message: ChatMessage;
   citations: Citation[];
   referenced_messages: Citation[];
+  referenced_files: ChatFileReference[];
   context_usage: ChatContextUsage | null;
   model: string | null;
   usage: ModelUsage | null;
@@ -365,12 +396,22 @@ export interface UsageSummary {
   by_source?: Array<Record<string, unknown>>;
 }
 
+export interface DraftAttachment {
+  id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256: string;
+  created_at: string;
+}
+
 export interface EmailDraft {
   id: string;
   account_id: string;
   thread_id: string | null;
   source_message_id: string | null;
   mode: string;
+  send_mode: string;
   to_addresses: string[];
   cc_addresses: string[];
   bcc_addresses: string[];
@@ -380,6 +421,7 @@ export interface EmailDraft {
   status: string;
   generated_by_ai: boolean;
   model: string | null;
+  attachments: DraftAttachment[];
   created_at: string;
   updated_at: string;
 }
@@ -387,7 +429,10 @@ export interface EmailDraft {
 export interface OutboxItem {
   id: string;
   draft_id: string | null;
+  message_id: string | null;
+  thread_id: string | null;
   account_id: string;
+  recipient_address: string | null;
   idempotency_key: string;
   status: string;
   attempts: number;
@@ -398,6 +443,43 @@ export interface OutboxItem {
   provider_message_id: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface DraftSubmitResult {
+  draft: EmailDraft;
+  outbox: OutboxItem;
+  outbox_items: OutboxItem[];
+  warnings: string[];
+}
+
+export interface ContactGroupBrief {
+  id: string;
+  name: string;
+}
+
+export interface ContactGroup {
+  id: string;
+  name: string;
+  description: string;
+  member_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmailContact {
+  id: string;
+  email_address: string;
+  display_name: string;
+  note: string;
+  source: string;
+  groups: ContactGroupBrief[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SaveSenderResult {
+  contact: EmailContact;
+  created: boolean;
 }
 
 export interface AutomationRule {
@@ -725,10 +807,11 @@ export class ApiClient {
   constructor(private readonly baseUrl: string) {}
 
   private async fetchJson(path: string, init: RequestInit): Promise<{ response: Response; body: Record<string, unknown> }> {
+    const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
     const response = await fetch(`${this.baseUrl}${path}`, {
       ...init,
       headers: {
-        "Content-Type": "application/json",
+        ...(isFormData ? {} : { "Content-Type": "application/json" }),
         ...(init.headers ?? {}),
       },
     });
@@ -935,6 +1018,13 @@ export class ApiClient {
     return this.get(`/api/v1/email/threads/${threadId}`, token);
   }
 
+  markThreadRead(
+    token: string,
+    threadId: string,
+  ): Promise<{ thread_id: string; marked_read: number; unread_count: number }> {
+    return this.post(`/api/v1/email/threads/${threadId}/read`, undefined, token);
+  }
+
   search(
     token: string,
     body: {
@@ -1050,12 +1140,41 @@ export class ApiClient {
     body: {
       content: string;
       reference_message_ids?: string[];
+      reference_file_ids?: string[];
       scope?: string;
       account_ids?: string[];
       save_to_long_term_memory?: boolean;
     },
   ): Promise<ChatSendResult> {
     return this.post(`/api/v1/chat/conversations/${conversationId}/messages`, body, token);
+  }
+
+  chatFiles(token: string, q?: string): Promise<ChatFile[]> {
+    return this.get(`/api/v1/chat/files${queryString({ q })}`, token);
+  }
+
+  uploadChatFile(token: string, file: File): Promise<ChatFile> {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    return this.request<ChatFile>("/api/v1/chat/files", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    });
+  }
+
+  deleteChatFile(token: string, fileId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/chat/files/${fileId}`, token);
+  }
+
+  async downloadChatFile(token: string, fileId: string): Promise<Blob> {
+    const response = await fetch(`${this.baseUrl}/api/v1/chat/files/${fileId}/download`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!response.ok) {
+      throw new Error(`Download failed: ${response.status}`);
+    }
+    return response.blob();
   }
 
   chatMemories(token: string): Promise<ChatMemory[]> {
@@ -1137,6 +1256,34 @@ export class ApiClient {
     return this.delete(`/api/v1/email/drafts/${draftId}`, token);
   }
 
+  uploadDraftAttachment(
+    token: string,
+    draftId: string,
+    file: File,
+  ): Promise<DraftAttachment> {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    return this.request<DraftAttachment>(
+      `/api/v1/email/drafts/${draftId}/attachments`,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: form,
+      },
+    );
+  }
+
+  deleteDraftAttachment(
+    token: string,
+    draftId: string,
+    attachmentId: string,
+  ): Promise<{ message: string }> {
+    return this.delete(
+      `/api/v1/email/drafts/${draftId}/attachments/${attachmentId}`,
+      token,
+    );
+  }
+
   preflightDraft(token: string, draftId: string): Promise<{ warnings: string[] }> {
     return this.get(`/api/v1/email/drafts/${draftId}/preflight`, token);
   }
@@ -1145,8 +1292,82 @@ export class ApiClient {
     token: string,
     draftId: string,
     body: Record<string, unknown> = { confirm_warnings: true },
-  ): Promise<{ draft: EmailDraft; outbox: OutboxItem; warnings: string[] }> {
+  ): Promise<DraftSubmitResult> {
     return this.post(`/api/v1/email/drafts/${draftId}/submit`, body, token);
+  }
+
+  contacts(
+    token: string,
+    params?: { q?: string; group_id?: string },
+  ): Promise<EmailContact[]> {
+    return this.get(`/api/v1/contacts${queryString(params)}`, token);
+  }
+
+  createContact(token: string, body: Record<string, unknown>): Promise<EmailContact> {
+    return this.post("/api/v1/contacts", body, token);
+  }
+
+  updateContact(
+    token: string,
+    contactId: string,
+    body: Record<string, unknown>,
+  ): Promise<EmailContact> {
+    return this.patch(`/api/v1/contacts/${contactId}`, body, token);
+  }
+
+  deleteContact(token: string, contactId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/contacts/${contactId}`, token);
+  }
+
+  saveSenderFromMessage(
+    token: string,
+    messageId: string,
+    body: { group_ids?: string[] } = {},
+  ): Promise<SaveSenderResult> {
+    return this.post(`/api/v1/contacts/from-message/${messageId}`, body, token);
+  }
+
+  contactGroups(token: string): Promise<ContactGroup[]> {
+    return this.get("/api/v1/contact-groups", token);
+  }
+
+  createContactGroup(
+    token: string,
+    body: { name: string; description?: string },
+  ): Promise<ContactGroup> {
+    return this.post("/api/v1/contact-groups", body, token);
+  }
+
+  updateContactGroup(
+    token: string,
+    groupId: string,
+    body: { name?: string; description?: string },
+  ): Promise<ContactGroup> {
+    return this.patch(`/api/v1/contact-groups/${groupId}`, body, token);
+  }
+
+  deleteContactGroup(token: string, groupId: string): Promise<{ message: string }> {
+    return this.delete(`/api/v1/contact-groups/${groupId}`, token);
+  }
+
+  addContactGroupMembers(
+    token: string,
+    groupId: string,
+    contactIds: string[],
+  ): Promise<ContactGroup> {
+    return this.post(
+      `/api/v1/contact-groups/${groupId}/members`,
+      { contact_ids: contactIds },
+      token,
+    );
+  }
+
+  removeContactGroupMember(
+    token: string,
+    groupId: string,
+    contactId: string,
+  ): Promise<{ message: string }> {
+    return this.delete(`/api/v1/contact-groups/${groupId}/members/${contactId}`, token);
   }
 
   outbox(token: string): Promise<OutboxItem[]> {
@@ -1232,6 +1453,51 @@ export class ApiClient {
 
   extractAttachment(token: string, attachmentId: string): Promise<AttachmentExtraction> {
     return this.post(`/api/v1/email/attachments/${attachmentId}/extract`, undefined, token);
+  }
+
+  async downloadAttachment(token: string, attachmentId: string): Promise<Blob> {
+    const path = `/api/v1/email/attachments/${attachmentId}/download`;
+    let response = await fetch(`${this.baseUrl}${path}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (response.status === 401 && typeof window !== "undefined") {
+      const refreshToken = window.localStorage.getItem("harness_refresh_token");
+      if (refreshToken) {
+        try {
+          const refreshed = await this.fetchJson("/api/v1/auth/refresh", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refresh_token: refreshToken }),
+          });
+          const accessToken = refreshed.body.access_token;
+          if (refreshed.response.ok && typeof accessToken === "string") {
+            window.localStorage.setItem("harness_access_token", accessToken);
+            const rotated = refreshed.body.refresh_token;
+            if (typeof rotated === "string") {
+              window.localStorage.setItem("harness_refresh_token", rotated);
+            }
+            response = await fetch(`${this.baseUrl}${path}`, {
+              headers: { Authorization: `Bearer ${accessToken}` },
+            });
+          }
+        } catch {
+          // Fall through to the original response handling below.
+        }
+      }
+    }
+    if (!response.ok) {
+      let message = `Download failed: ${response.status}`;
+      try {
+        const body = (await response.json()) as { error?: ApiError };
+        if (body.error?.message) message = body.error.message;
+      } catch {
+        // Ignore non-JSON error bodies.
+      }
+      const error = new Error(message) as Error & { status?: number };
+      error.status = response.status;
+      throw error;
+    }
+    return response.blob();
   }
 
   attachmentText(token: string, attachmentId: string): Promise<AttachmentExtraction> {

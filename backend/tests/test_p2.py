@@ -463,22 +463,43 @@ def test_p2_ocr_extraction_with_mocked_ocr_service(client, db_session, monkeypat
 
 def test_p2_task_event_extraction_confirm_and_ical(client, db_session):
     headers = _employee_headers(client, db_session, email="finance-p2@example.com", username="financep2")
-    _bind_and_sync(client, headers, email="finance-demo@company.com")
+    account = _bind_and_sync(client, headers, email="finance-demo@company.com")
     message = _find_message(client, headers, "Quarterly review")
     extraction = client.post(
         f"/api/v1/email/messages/{message['message_id']}/extract", headers=headers
     )
     assert extraction.status_code == 200, extraction.text
     data = extraction.json()
-    assert data["tasks"] or data["events"]
-    assert data["tasks"], data
+    # A timed meeting invitation creates only an event, not an extra task.
+    assert not data["tasks"], data
     assert data["events"], data
-    task = data["tasks"][0]
     event = data["events"][0]
-    # Relative times in the email body are resolved automatically.
-    assert task["due_at"] is not None
     assert event["start_at"] is not None
     assert event["end_at"] is not None
+
+    # A separate email with an explicit deadline creates a task candidate.
+    messages = client.get(
+        "/api/v1/email/messages",
+        headers=headers,
+        params={"account_ids": account["id"], "limit": 50},
+    )
+    assert messages.status_code == 200, messages.text
+    task_message = next(
+        item
+        for item in messages.json()
+        if "Contract renewal approval" in item["subject"]
+        or "Parental leave policy" in item["subject"]
+    )
+    task_extraction = client.post(
+        f"/api/v1/email/messages/{task_message['id']}/extract", headers=headers
+    )
+    assert task_extraction.status_code == 200, task_extraction.text
+    task_data = task_extraction.json()
+    assert task_data["tasks"], task_data
+    assert not task_data["events"], task_data
+    task = task_data["tasks"][0]
+    # Relative times in the email body are resolved automatically.
+    assert task["due_at"] is not None
     updated = client.patch(
         f"/api/v1/extractions/events/{event['id']}",
         headers=headers,

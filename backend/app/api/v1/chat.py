@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Response
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.config import get_settings
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.chat import (
@@ -13,6 +16,7 @@ from app.schemas.chat import (
     ChatConversationDetailResponse,
     ChatConversationResponse,
     ChatConversationUpdateRequest,
+    ChatFileResponse,
     ChatMemoryCreateRequest,
     ChatMemoryResponse,
     ChatMemoryUpdateRequest,
@@ -20,9 +24,74 @@ from app.schemas.chat import (
     ChatSendResponse,
 )
 from app.schemas.common import MessageResponse
-from app.services import chat_service
+from app.services import chat_file_service, chat_service
 
 router = APIRouter(prefix="/chat", tags=["chat"])
+
+
+@router.get("/files", response_model=list[ChatFileResponse])
+def list_chat_files(
+    q: str | None = Query(default=None, max_length=200),
+    limit: int = Query(default=100, ge=1, le=200),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ChatFileResponse]:
+    return [
+        ChatFileResponse(**chat_file_service.serialize_chat_file(item))
+        for item in chat_file_service.list_chat_files(db, user, q=q, limit=limit)
+    ]
+
+
+@router.post("/files", response_model=ChatFileResponse, status_code=201)
+async def upload_chat_file(
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ChatFileResponse:
+    settings = get_settings()
+    content = await file.read(settings.max_attachment_bytes + 1)
+    try:
+        stored = chat_file_service.create_chat_file(
+            db,
+            user,
+            filename=file.filename,
+            content_type=file.content_type,
+            content=content,
+            source="upload",
+        )
+    finally:
+        await file.close()
+    return ChatFileResponse(**chat_file_service.serialize_chat_file(stored))
+
+
+@router.get("/files/{file_id}/download")
+def download_chat_file(
+    file_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    file, content = chat_file_service.get_chat_file_download(db, user, file_id)
+    filename = quote(file.filename or "file")
+    return Response(
+        content=content,
+        media_type=file.mime_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+            "Content-Length": str(len(content)),
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.delete("/files/{file_id}", response_model=MessageResponse)
+def delete_chat_file(
+    file_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    chat_file_service.delete_chat_file(db, user, file_id)
+    return MessageResponse(message="File deleted.")
 
 
 @router.get("/conversations", response_model=list[ChatConversationResponse])

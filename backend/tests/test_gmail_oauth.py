@@ -33,8 +33,10 @@ def test_gmail_oauth_start_callback_and_configuration(client, db_session, monkey
     from app.core.config import get_settings
 
     headers = _employee_headers(client, db_session)
-    monkeypatch.delenv("HARNESS_GMAIL_CLIENT_ID", raising=False)
-    monkeypatch.delenv("HARNESS_GMAIL_CLIENT_SECRET", raising=False)
+    # Override local .env OAuth credentials so this test is isolated from the
+    # developer's live Gmail configuration.
+    monkeypatch.setenv("HARNESS_GMAIL_CLIENT_ID", "")
+    monkeypatch.setenv("HARNESS_GMAIL_CLIENT_SECRET", "")
     get_settings.cache_clear()
 
     assert _providers(client, headers)["gmail"]["configured"] is False

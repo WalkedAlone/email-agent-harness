@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 from datetime import timedelta
 
 from app.connectors.email.base import (
@@ -359,7 +360,22 @@ class MockEmailConnector:
         return {"sync": True, "send": True, "search": False, "attachments_metadata": True}
 
     def send(self, context: AccountContext, message: OutgoingMessage) -> SendResult:
-        provider_id = f"mock-sent-{hashlib.sha256((context.email_address + message.subject + message.body_text).encode()).hexdigest()[:16]}"
+        attachment_fingerprint = ",".join(
+            f"{item.filename}:{item.size_bytes}" for item in message.attachments
+        )
+        payload = "|".join(
+            [
+                context.email_address,
+                message.subject,
+                message.body_text,
+                ",".join(message.to_addresses),
+                attachment_fingerprint,
+            ]
+        )
+        provider_id = (
+            f"mock-sent-{hashlib.sha256(payload.encode()).hexdigest()[:16]}"
+            f"-{uuid.uuid4().hex[:8]}"
+        )
         return SendResult(provider_message_id=provider_id)
 
     def test_connection(self, context: AccountContext) -> None:

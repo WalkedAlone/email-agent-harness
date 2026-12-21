@@ -13,11 +13,12 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.time import utc_now
 from app.db.base import Base
@@ -45,6 +46,9 @@ class EmailDraft(Base):
         String(36), ForeignKey("email_messages.id", ondelete="SET NULL"), nullable=True
     )
     mode: Mapped[str] = mapped_column(String(32), nullable=False, default="new")
+    send_mode: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="single", server_default="single"
+    )
     to_addresses: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     cc_addresses: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     bcc_addresses: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
@@ -58,6 +62,33 @@ class EmailDraft(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now, nullable=False
     )
+    attachments: Mapped[list[DraftAttachment]] = relationship(
+        back_populates="draft",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+        order_by="DraftAttachment.created_at",
+    )
+
+
+class DraftAttachment(Base):
+    __tablename__ = "draft_attachments"
+    __table_args__ = (Index("ix_draft_attachments_draft_id", "draft_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    draft_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("email_drafts.id", ondelete="CASCADE"), nullable=False
+    )
+    filename: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    mime_type: Mapped[str] = mapped_column(String(255), nullable=False, default="application/octet-stream")
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    content: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+    draft: Mapped[EmailDraft] = relationship(back_populates="attachments")
 
 
 class OutboxItem(Base):
@@ -78,6 +109,13 @@ class OutboxItem(Base):
     draft_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("email_drafts.id", ondelete="SET NULL"), nullable=True
     )
+    message_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("email_messages.id", ondelete="SET NULL"), nullable=True
+    )
+    thread_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("email_threads.id", ondelete="SET NULL"), nullable=True
+    )
+    recipient_address: Mapped[str | None] = mapped_column(String(320), nullable=True)
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

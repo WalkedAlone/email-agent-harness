@@ -394,29 +394,22 @@ export default function HomePage() {
         </Link>
       </div>
 
-      <div className="quick-grid mb-5">
+      <div className="quick-grid home-quick-grid">
         {QUICK_ACTIONS.map((action) => (
           <Link key={action.href} href={action.href} className="quick-tile">
             <span className="quick-tile-icon">
-              <Icon name={action.icon} size={17} />
+              <Icon name={action.icon} size={18} />
             </span>
-            <span>
-              <span className="quick-tile-title" style={{ display: "block" }}>
-                {action.title}
-              </span>
-              <span className="quick-tile-desc" style={{ display: "block" }}>
-                {action.description}
-              </span>
+            <span className="quick-tile-copy">
+              <span className="quick-tile-title">{action.title}</span>
+              <span className="quick-tile-desc">{action.description}</span>
             </span>
           </Link>
         ))}
       </div>
 
-      <div
-        className="grid"
-        style={{ gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", alignItems: "start" }}
-      >
-        <Card className="list-card">
+      <div className="home-main-grid">
+        <Card className="list-card home-mail-card">
           <div className="card-header">
             <h2 className="card-title">
               <Icon name="inbox" size={16} className="card-title-icon" />
@@ -482,7 +475,7 @@ export default function HomePage() {
                       ) : null}
                     </div>
                     <div className="mail-snippet">{latest?.snippet || "（无正文预览）"}</div>
-                    <div className="flex gap-2 text-xs text-faint wrap" style={{ marginTop: 2 }}>
+                    <div className="flex gap-2 text-xs text-faint wrap home-mail-meta">
                       <span>{thread.account_email}</span>
                       <span>·</span>
                       <span>{thread.message_count} 封邮件</span>
@@ -506,8 +499,8 @@ export default function HomePage() {
           )}
         </Card>
 
-        <div className="stack">
-          <Card className="card-pad">
+        <div className="home-side-stack">
+          <Card className="card-pad home-reminder-card">
             <div className="flex justify-between items-center gap-3 mb-3">
               <h2 className="card-title">
                 <Icon name="clock" size={16} className="card-title-icon" />
@@ -524,9 +517,11 @@ export default function HomePage() {
                 <Skeleton className="skeleton-line" style={{ width: "60%" }} />
               </div>
             ) : reminders.length === 0 ? (
-              <p className="text-sm text-muted">未来 48 小时暂无已确认的到期待办或日程。</p>
+              <p className="text-sm text-muted home-empty-text">
+                未来 48 小时暂无已确认的到期待办或日程。
+              </p>
             ) : (
-              <div className="stack-sm">
+              <div className="stack-sm reminder-list">
                 {reminders.slice(0, 5).map((item) => (
                   <div key={`${item.kind}:${item.id}`} className="reminder-item">
                     <div className="flex gap-2 items-center">

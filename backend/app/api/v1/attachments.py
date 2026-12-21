@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -22,6 +25,26 @@ def get_attachment(
 ) -> AttachmentExtractionResponse:
     attachment, _message = attachment_service.get_attachment_owned(db, user, attachment_id)
     return AttachmentExtractionResponse(**attachment_service.serialize_attachment(attachment))
+
+
+@router.get("/{attachment_id}/download")
+def download_attachment(
+    attachment_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    attachment, content = attachment_service.get_attachment_download(db, user, attachment_id)
+    filename = quote(attachment.filename or "attachment")
+    return Response(
+        content=content,
+        media_type=attachment.mime_type or "application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+            "Content-Length": str(len(content)),
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.post("/{attachment_id}/extract", response_model=AttachmentExtractionResponse)

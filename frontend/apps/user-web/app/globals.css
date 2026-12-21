@@ -1,2 +1,107 @@
 /* All design tokens and shared components live in @harness/ui/styles.css,
    which is imported from app/layout.tsx. Add app-specific overrides here. */
+
+/* Home dashboard: more breathing room between quick actions and content. */
+.home-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 24px;
+}
+
+.home-quick-grid .quick-tile {
+  gap: 13px;
+  padding: 18px 20px;
+  border-radius: 14px;
+}
+
+.home-quick-grid .quick-tile-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+}
+
+.home-quick-grid .quick-tile-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.home-quick-grid .quick-tile-title,
+.home-quick-grid .quick-tile-desc {
+  display: block;
+}
+
+.home-quick-grid .quick-tile-title {
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+
+.home-quick-grid .quick-tile-desc {
+  margin-top: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.home-main-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 24px;
+  align-items: start;
+}
+
+.home-side-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.home-mail-card .card-header {
+  padding: 17px 20px;
+}
+
+.home-mail-card .mail-item {
+  gap: 14px;
+  padding: 16px 20px;
+}
+
+.home-mail-card .mail-main {
+  gap: 5px;
+}
+
+.home-mail-card .mail-snippet {
+  line-height: 1.5;
+}
+
+.home-mail-card .home-mail-meta {
+  margin-top: 4px;
+}
+
+.home-reminder-card {
+  padding: 22px;
+}
+
+.home-reminder-card .reminder-list {
+  gap: 10px;
+}
+
+.home-reminder-card .reminder-item {
+  padding: 12px 14px;
+}
+
+.home-empty-text {
+  line-height: 1.7;
+}
+
+@media (min-width: 1280px) {
+  .home-quick-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .home-quick-grid {
+    grid-template-columns: 1fr;
+  }
+}

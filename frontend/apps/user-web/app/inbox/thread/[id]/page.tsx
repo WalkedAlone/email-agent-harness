@@ -1,6 +1,6 @@
 "use client";
 
-import { createApiClient, type ThreadDetail } from "@harness/api-client";
+import { createApiClient, type EmailContact, type ThreadDetail } from "@harness/api-client";
 import {
   Avatar,
   Badge,
@@ -102,7 +102,10 @@ export default function ThreadDetailPage() {
   const [draftBusyId, setDraftBusyId] = useState<string | null>(null);
   const [extractBusyId, setExtractBusyId] = useState<string | null>(null);
   const [attachmentBusyId, setAttachmentBusyId] = useState<string | null>(null);
+  const [downloadBusyId, setDownloadBusyId] = useState<string | null>(null);
   const [deleteBusyId, setDeleteBusyId] = useState<string | null>(null);
+  const [contacts, setContacts] = useState<EmailContact[]>([]);
+  const [senderBusyId, setSenderBusyId] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [feedbackMessageId, setFeedbackMessageId] = useState<string | null>(null);
   const [feedbackCategory, setFeedbackCategory] = useState<"urgent" | "normal" | "ignore">(
@@ -123,9 +126,33 @@ export default function ThreadDetailPage() {
     if (!token || !threadId) return;
     setLoading(true);
     try {
-      const data = await createApiClient().threadDetail(token, threadId);
+      const client = createApiClient();
+      const data = await client.threadDetail(token, threadId);
       setDetail(data);
       setError("");
+      if (data.messages.some((message) => !message.is_read)) {
+        try {
+          await client.markThreadRead(token, threadId);
+          setDetail((current) =>
+            current
+              ? {
+                  ...current,
+                  messages: current.messages.map((message) => ({
+                    ...message,
+                    is_read: true,
+                  })),
+                }
+              : current,
+          );
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("harness:thread-read", { detail: { threadId } }),
+            );
+          }
+        } catch {
+          // Keep the thread visible even if marking read fails transiently.
+        }
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : t("loadFailed"));
     } finally {
@@ -137,6 +164,10 @@ export default function ThreadDetailPage() {
     void load();
     const token = getAccessToken();
     if (token) {
+      createApiClient()
+        .contacts(token)
+        .then(setContacts)
+        .catch(() => setContacts([]));
       createApiClient()
         .me(token)
         .then((me) => {
@@ -285,6 +316,71 @@ export default function ThreadDetailPage() {
     }
   }
 
+  async function toggleSenderContact(item: ThreadDetail["messages"][number]) {
+    const token = getAccessToken();
+    if (!token) return;
+    const email = (item.from_address || "").trim().toLowerCase();
+    if (!email) return;
+    const existing = contacts.find(
+      (contact) => contact.email_address.toLowerCase() === email,
+    );
+    setSenderBusyId(item.id);
+    try {
+      if (existing) {
+        const ok = await confirm({
+          title: `取消保存发件人“${existing.display_name || existing.email_address}”？`,
+          description: "该联系人会从联系人列表中删除，历史邮件不受影响。",
+          confirmLabel: "取消保存",
+          danger: true,
+        });
+        if (!ok) return;
+        await createApiClient().deleteContact(token, existing.id);
+        setContacts((items) => items.filter((contact) => contact.id !== existing.id));
+        toast.info("已取消保存发件人", existing.email_address);
+      } else {
+        const result = await createApiClient().saveSenderFromMessage(token, item.id);
+        setContacts((items) => [
+          ...items.filter(
+            (contact) =>
+              contact.id !== result.contact.id &&
+              contact.email_address.toLowerCase() !== email,
+          ),
+          result.contact,
+        ]);
+        toast.success(
+          result.created ? "已保存为联系人" : "发件人已在联系人中",
+          result.contact.email_address,
+        );
+      }
+    } catch (caught) {
+      toast.error("更新联系人失败", caught instanceof Error ? caught.message : t("loadFailed"));
+    } finally {
+      setSenderBusyId(null);
+    }
+  }
+
+  async function downloadAttachment(attachment: ThreadDetail["messages"][number]["attachments"][number]) {
+    const token = getAccessToken();
+    if (!token) return;
+    setDownloadBusyId(attachment.id);
+    try {
+      const blob = await createApiClient().downloadAttachment(token, attachment.id);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = attachment.filename || "attachment";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      toast.success("附件已开始下载", attachment.filename);
+    } catch (caught) {
+      toast.error("下载附件失败", caught instanceof Error ? caught.message : t("loadFailed"));
+    } finally {
+      setDownloadBusyId(null);
+    }
+  }
+
   async function extractAttachment(attachmentId: string) {
     const token = getAccessToken();
     if (!token) return;
@@ -315,6 +411,9 @@ export default function ThreadDetailPage() {
   const lastMessage = detail && detail.messages.length > 0
     ? detail.messages[detail.messages.length - 1]
     : null;
+  const contactByEmail = new Map(
+    contacts.map((contact) => [contact.email_address.toLowerCase(), contact]),
+  );
 
   return (
     <main className="page" style={{ maxWidth: 1080 }}>
@@ -409,7 +508,13 @@ export default function ThreadDetailPage() {
           </Card>
 
           <div className="stack-lg">
-            {detail.messages.map((item) => (
+            {detail.messages.map((item) => {
+              const senderEmail = (item.from_address || "").trim().toLowerCase();
+              const savedContact = contactByEmail.get(senderEmail);
+              const isOwnSender =
+                Boolean(detail.account_email) &&
+                senderEmail === (detail.account_email || "").toLowerCase();
+              return (
               <Card key={item.id} id={`msg-${item.id}`} className="message-card">
                 <div className="message-head">
                   <div className="message-sender">
@@ -431,10 +536,24 @@ export default function ThreadDetailPage() {
                             收件人：{item.to_addresses.join(", ")}
                           </span>
                         ) : null}
+                        {savedContact ? (
+                          <Badge tone="info">联系人</Badge>
+                        ) : null}
                       </div>
                     </div>
                   </div>
                   <div className="message-actions">
+                    {!isOwnSender ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon={savedContact ? "check" : "user"}
+                        loading={senderBusyId === item.id}
+                        onClick={() => void toggleSenderContact(item)}
+                      >
+                        {savedContact ? "已保存发件人" : "保存发件人"}
+                      </Button>
+                    ) : null}
                     <Button
                       variant="ghost"
                       size="sm"
@@ -613,15 +732,26 @@ export default function ThreadDetailPage() {
                               {extractionLabel(attachment.extraction_status)}
                             </Badge>
                           </div>
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            icon="upload"
-                            loading={attachmentBusyId === attachment.id}
-                            onClick={() => void extractAttachment(attachment.id)}
-                          >
-                            提取文本 / OCR
-                          </Button>
+                          <div className="flex gap-2 items-center">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon="download"
+                              loading={downloadBusyId === attachment.id}
+                              onClick={() => void downloadAttachment(attachment)}
+                            >
+                              下载
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon="upload"
+                              loading={attachmentBusyId === attachment.id}
+                              onClick={() => void extractAttachment(attachment.id)}
+                            >
+                              提取文本 / OCR
+                            </Button>
+                          </div>
                         </div>
                         {attachment.extraction_error ? (
                           <div className="field-error">{attachment.extraction_error}</div>
@@ -640,7 +770,8 @@ export default function ThreadDetailPage() {
                   </div>
                 ) : null}
               </Card>
-            ))}
+              );
+            })}
           </div>
         </>
       ) : null}

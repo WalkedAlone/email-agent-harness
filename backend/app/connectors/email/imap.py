@@ -323,6 +323,19 @@ class ImapConnector:
         mime.set_content(message.body_text or "")
         if message.body_html:
             mime.add_alternative(message.body_html, subtype="html")
+        for attachment in message.attachments:
+            if attachment.content is None:
+                continue
+            content_type = (attachment.mime_type or "application/octet-stream").split(";", 1)[0]
+            maintype, _, subtype = content_type.partition("/")
+            if not maintype or not subtype:
+                maintype, subtype = "application", "octet-stream"
+            mime.add_attachment(
+                attachment.content,
+                maintype=maintype,
+                subtype=subtype,
+                filename=attachment.filename or "attachment",
+            )
         recipients = [*message.to_addresses, *message.cc_addresses, *message.bcc_addresses]
         try:
             if use_ssl:

@@ -31,6 +31,7 @@ from app.models.email import (
     MailboxFolder,
     SyncCursor,
 )
+from app.models.p2 import OutboxItem
 from app.models.user import User
 from app.services.audit_service import record_audit
 from app.services.email_account_service import get_owned_account
@@ -124,6 +125,17 @@ def _upsert_message(
             EmailMessage.provider_message_id == raw.provider_message_id,
         )
     )
+    if existing is None and raw.rfc_message_id:
+        # Locally saved sent messages use the SMTP Message-ID so a later SENT
+        # folder sync can match them even when the provider uses UID instead.
+        existing = db.scalar(
+            select(EmailMessage)
+            .where(
+                EmailMessage.account_id == account.id,
+                EmailMessage.rfc_message_id == raw.rfc_message_id,
+            )
+            .limit(1)
+        )
     sent_at = ensure_utc(raw.sent_at) if raw.sent_at else utc_now()
     created = False
     attachments_created = 0
@@ -186,6 +198,18 @@ def _upsert_message(
             attachments_created += 1
     else:
         message = existing
+        if existing.thread_id and existing.thread_id != thread.id:
+            # A locally stored sent message can be matched during SENT-folder
+            # sync and moved into the provider's real thread. Keep the Outbox
+            # link pointing at the thread that actually contains the message.
+            old_thread = db.get(EmailThread, existing.thread_id)
+            if old_thread is not None:
+                old_thread.message_count = max(0, int(old_thread.message_count or 0) - 1)
+            thread.message_count = int(thread.message_count or 0) + 1
+            for outbox_row in db.scalars(
+                select(OutboxItem).where(OutboxItem.message_id == existing.id)
+            ).all():
+                outbox_row.thread_id = thread.id
         existing.thread_id = thread.id
         existing.folder_id = folder.id
         existing.rfc_message_id = raw.rfc_message_id or existing.rfc_message_id
@@ -204,7 +228,9 @@ def _upsert_message(
         existing.received_at = ensure_utc(raw.received_at) if raw.received_at else sent_at
         existing.labels = list(raw.labels or [])
         existing.flags = list(raw.flags or [])
-        existing.is_read = raw.is_read
+        # Preserve local read state: opening a thread marks it read even when
+        # the upstream provider still reports UNREAD on the next sync.
+        existing.is_read = bool(existing.is_read or raw.is_read)
         existing.is_important = raw.is_important
         existing.has_attachments = bool(raw.attachments) or existing.has_attachments
         existing.raw_object_key = raw.raw_object_key or existing.raw_object_key

@@ -296,6 +296,12 @@ class ThreadSummaryResponse(BaseModel):
     updated_at: datetime | None = None
 
 
+class ThreadReadResponse(BaseModel):
+    thread_id: str
+    marked_read: int = 0
+    unread_count: int = 0
+
+
 class DigestRequest(BaseModel):
     day: date | None = None
     scope: SearchScope = "primary"

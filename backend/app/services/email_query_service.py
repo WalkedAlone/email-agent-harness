@@ -288,6 +288,53 @@ def list_threads(
     return items
 
 
+def mark_thread_read(db: Session, user: User, thread_id: str) -> dict[str, Any]:
+    thread, _account = get_thread_owned(db, user, thread_id)
+    messages = list(
+        db.scalars(
+            select(EmailMessage).where(
+                EmailMessage.thread_id == thread.id,
+                EmailMessage.deleted_at.is_(None),
+            )
+        ).all()
+    )
+    marked = 0
+    touched_folder_ids: set[str] = set()
+    for message in messages:
+        if message.folder_id:
+            touched_folder_ids.add(message.folder_id)
+        if message.is_read:
+            continue
+        message.is_read = True
+        marked += 1
+        flags = list(message.flags or [])
+        if "\\Seen" not in flags:
+            flags.append("\\Seen")
+            message.flags = flags
+    for folder_id in touched_folder_ids:
+        folder = db.get(MailboxFolder, folder_id)
+        if folder is None:
+            continue
+        folder.unread_count = int(
+            db.scalar(
+                select(func.count())
+                .select_from(EmailMessage)
+                .where(
+                    EmailMessage.folder_id == folder.id,
+                    EmailMessage.deleted_at.is_(None),
+                    EmailMessage.is_read.is_(False),
+                )
+            )
+            or 0
+        )
+    db.commit()
+    return {
+        "thread_id": thread.id,
+        "marked_read": marked,
+        "unread_count": 0,
+    }
+
+
 def get_thread_detail(db: Session, user: User, thread_id: str) -> dict[str, Any]:
     thread, account = get_thread_owned(db, user, thread_id)
     messages = list(

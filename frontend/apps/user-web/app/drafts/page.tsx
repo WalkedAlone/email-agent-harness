@@ -2,7 +2,10 @@
 
 import {
   createApiClient,
+  type ContactGroup,
+  type DraftAttachment,
   type EmailAccount,
+  type EmailContact,
   type EmailDraft,
   type OutboxItem,
 } from "@harness/api-client";
@@ -17,11 +20,13 @@ import {
   PageHeader,
   Skeleton,
   cn,
+  formatBytes,
   formatDateTime,
   useConfirm,
   useToast,
 } from "@harness/ui";
-import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "@/lib/i18n";
 import { getAccessToken, requireAccessToken } from "@/lib/session";
@@ -102,16 +107,24 @@ export default function DraftsPage() {
   const [accounts, setAccounts] = useState<EmailAccount[]>([]);
   const [drafts, setDrafts] = useState<EmailDraft[]>([]);
   const [outbox, setOutbox] = useState<OutboxItem[]>([]);
+  const [contacts, setContacts] = useState<EmailContact[]>([]);
+  const [groups, setGroups] = useState<ContactGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [accountId, setAccountId] = useState("");
   const [mode, setMode] = useState("new");
+  const [sendMode, setSendMode] = useState<"single" | "individual">("single");
   const [sourceMessageId, setSourceMessageId] = useState("");
   const [to, setTo] = useState("");
   const [cc, setCc] = useState("");
   const [bcc, setBcc] = useState("");
+  const [recipientTarget, setRecipientTarget] = useState<"to" | "cc" | "bcc">("to");
+  const [contactSearch, setContactSearch] = useState("");
   const [subject, setSubject] = useState("");
   const [bodyText, setBodyText] = useState("");
+  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  const [attachmentBusy, setAttachmentBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [generateWithAi, setGenerateWithAi] = useState(false);
   const [busy, setBusy] = useState(false);
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -122,14 +135,18 @@ export default function DraftsPage() {
     setLoading(true);
     try {
       const client = createApiClient();
-      const [accountList, draftList, outboxList] = await Promise.all([
+      const [accountList, draftList, outboxList, contactList, groupList] = await Promise.all([
         client.accounts(token),
         client.drafts(token),
         client.outbox(token),
+        client.contacts(token).catch(() => [] as EmailContact[]),
+        client.contactGroups(token).catch(() => [] as ContactGroup[]),
       ]);
       setAccounts(accountList);
       setDrafts(draftList);
       setOutbox(outboxList);
+      setContacts(contactList);
+      setGroups(groupList);
       if (!accountId && accountList.length > 0) {
         const defaultAccount = accountList.find((item) => item.is_default_send) ?? accountList[0];
         setAccountId(defaultAccount.id);
@@ -154,12 +171,14 @@ export default function DraftsPage() {
     setSelectedId(draft.id);
     setAccountId(draft.account_id);
     setMode(draft.mode);
+    setSendMode(draft.send_mode === "individual" ? "individual" : "single");
     setSourceMessageId(draft.source_message_id ?? "");
     setTo(draft.to_addresses.join(", "));
     setCc(draft.cc_addresses.join(", "));
     setBcc(draft.bcc_addresses.join(", "));
     setSubject(draft.subject);
     setBodyText(draft.body_text);
+    setAttachments(draft.attachments ?? []);
     setWarnings([]);
     if (!accountList.some((item) => item.id === draft.account_id)) {
       setAccountId(draft.account_id);
@@ -169,22 +188,151 @@ export default function DraftsPage() {
   function resetForm() {
     setSelectedId(null);
     setMode("new");
+    setSendMode("single");
     setSourceMessageId("");
     setTo("");
     setCc("");
     setBcc("");
+    setRecipientTarget("to");
+    setContactSearch("");
     setSubject("");
     setBodyText("");
+    setAttachments([]);
     setGenerateWithAi(false);
     setWarnings([]);
     const defaultAccount = accounts.find((item) => item.is_default_send) ?? accounts[0];
     if (defaultAccount) setAccountId(defaultAccount.id);
   }
 
+  function addRecipientsTo(target: "to" | "cc" | "bcc", addresses: string[]) {
+    const currentValue = target === "to" ? to : target === "cc" ? cc : bcc;
+    const current = parseAddresses(currentValue);
+    const seen = new Set(current.map((item) => item.toLowerCase()));
+    const additions: string[] = [];
+    for (const raw of addresses) {
+      const email = raw.trim().toLowerCase();
+      if (!email || seen.has(email)) continue;
+      seen.add(email);
+      additions.push(email);
+    }
+    if (additions.length === 0) {
+      toast.info("收件人中已包含所选邮箱");
+      return;
+    }
+    const next = [...current, ...additions].join(", ");
+    if (target === "to") setTo(next);
+    else if (target === "cc") setCc(next);
+    else setBcc(next);
+    const targetLabel = target === "to" ? "收件人" : target === "cc" ? "抄送" : "密送";
+    toast.success(`已添加 ${additions.length} 个${targetLabel}`, additions.join(", "));
+  }
+
+  function addGroupToRecipient(group: ContactGroup) {
+    const addresses = contacts
+      .filter((contact) => contact.groups.some((item) => item.id === group.id))
+      .map((contact) => contact.email_address);
+    if (addresses.length === 0) {
+      toast.warning(`分组“${group.name}”暂无联系人`);
+      return;
+    }
+    addRecipientsTo(recipientTarget, addresses);
+  }
+
   useEffect(() => {
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function ensureDraftForAttachment(token: string): Promise<string | null> {
+    if (selectedId) return selectedId;
+    const client = createApiClient();
+    const saved = await client.createDraft(token, {
+      account_id: accountId || undefined,
+      mode,
+      send_mode: sendMode,
+      source_message_id: sourceMessageId || undefined,
+      to: parseAddresses(to),
+      cc: parseAddresses(cc),
+      bcc: parseAddresses(bcc),
+      subject,
+      body_text: bodyText,
+      generate_with_ai: generateWithAi,
+    });
+    setSelectedId(saved.id);
+    setAttachments(saved.attachments ?? []);
+    setDrafts((items) => [saved, ...items.filter((item) => item.id !== saved.id)]);
+    return saved.id;
+  }
+
+  async function uploadAttachmentFiles(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    const token = getAccessToken();
+    if (!token) return;
+    setAttachmentBusy(true);
+    let uploadedCount = 0;
+    try {
+      const client = createApiClient();
+      let draftId = selectedId;
+      if (!draftId) {
+        draftId = await ensureDraftForAttachment(token);
+      }
+      if (!draftId) return;
+      for (const file of Array.from(files)) {
+        try {
+          const attachment = await client.uploadDraftAttachment(token, draftId, file);
+          uploadedCount += 1;
+          setAttachments((items) => [...items, attachment]);
+          setDrafts((items) =>
+            items.map((item) =>
+              item.id === draftId
+                ? { ...item, attachments: [...(item.attachments ?? []), attachment] }
+                : item,
+            ),
+          );
+        } catch (caught) {
+          toast.error(
+            `附件 ${file.name} 上传失败`,
+            caught instanceof Error ? caught.message : t("loadFailed"),
+          );
+        }
+      }
+      if (uploadedCount > 0) {
+        toast.success(`已添加 ${uploadedCount} 个附件`);
+      }
+    } catch (caught) {
+      toast.error("上传附件失败", caught instanceof Error ? caught.message : t("loadFailed"));
+    } finally {
+      setAttachmentBusy(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
+  async function removeAttachment(attachment: DraftAttachment) {
+    const token = getAccessToken();
+    if (!token || !selectedId) return;
+    setAttachmentBusy(true);
+    try {
+      await createApiClient().deleteDraftAttachment(token, selectedId, attachment.id);
+      setAttachments((items) => items.filter((item) => item.id !== attachment.id));
+      setDrafts((items) =>
+        items.map((item) =>
+          item.id === selectedId
+            ? {
+                ...item,
+                attachments: (item.attachments ?? []).filter(
+                  (entry) => entry.id !== attachment.id,
+                ),
+              }
+            : item,
+        ),
+      );
+      toast.success("附件已移除", attachment.filename);
+    } catch (caught) {
+      toast.error("移除附件失败", caught instanceof Error ? caught.message : t("loadFailed"));
+    } finally {
+      setAttachmentBusy(false);
+    }
+  }
 
   async function saveDraft() {
     const token = getAccessToken();
@@ -195,6 +343,7 @@ export default function DraftsPage() {
       const payload: Record<string, unknown> = {
         account_id: accountId || undefined,
         mode,
+        send_mode: sendMode,
         source_message_id: sourceMessageId || undefined,
         to: parseAddresses(to),
         cc: parseAddresses(cc),
@@ -206,6 +355,7 @@ export default function DraftsPage() {
       const saved = selectedId
         ? await client.updateDraft(token, selectedId, payload)
         : await client.createDraft(token, payload);
+      setAttachments(saved.attachments ?? []);
       toast.success(selectedId ? "草稿已保存" : "草稿已创建");
       await load(saved.id);
     } catch (caught) {
@@ -231,8 +381,16 @@ export default function DraftsPage() {
         confirm_warnings: true,
       });
       setWarnings(result.warnings);
-      if (result.outbox.status === "sent") {
-        toast.success("邮件已发送", "草稿已自动删除，发送记录保留在 Outbox。");
+      const items = result.outbox_items?.length ? result.outbox_items : [result.outbox];
+      if (items.every((item) => item.status === "sent")) {
+        if (items.length > 1) {
+          toast.success(
+            `已群发 ${items.length} 封邮件`,
+            "草稿已自动删除，每位收件人的发送记录保留在 Outbox。",
+          );
+        } else {
+          toast.success("邮件已发送", "草稿已自动删除，发送记录保留在 Outbox。");
+        }
         resetForm();
         await load();
       } else {
@@ -297,13 +455,23 @@ export default function DraftsPage() {
   }
 
   const selectedDraft = drafts.find((draft) => draft.id === selectedId) ?? null;
+  const pickerQuery = contactSearch.trim().toLowerCase();
+  const filteredContactsForPicker = contacts.filter((contact) =>
+    pickerQuery
+      ? `${contact.email_address} ${contact.display_name} ${contact.note}`
+          .toLowerCase()
+          .includes(pickerQuery)
+      : true,
+  );
+  const targetLabel =
+    recipientTarget === "to" ? "收件人" : recipientTarget === "cc" ? "抄送" : "密送";
 
   return (
     <main className="page">
       <PageHeader
         icon="pen"
         title="草稿与发件"
-        description="AI 生成的回复草稿与手动撰写的邮件都在这里编辑，发送前需要人工确认并进入 Outbox 队列。"
+        description="支持从联系人或分组选择收件人、手动输入新邮箱、添加附件与群发；所有邮件在人工确认后进入 Outbox 队列。"
         actions={
           <Button variant="secondary" icon="plus" onClick={resetForm}>
             新建草稿
@@ -442,6 +610,24 @@ export default function DraftsPage() {
               </Field>
             </div>
 
+            <Field
+              label="群发方式"
+              hint="普通群发适合通知公告；分别群发会为每位主收件人生成独立邮件与 Outbox 记录，互不可见。"
+              htmlFor="draft-send-mode"
+            >
+              <select
+                id="draft-send-mode"
+                className="select"
+                value={sendMode}
+                onChange={(event) =>
+                  setSendMode(event.target.value === "individual" ? "individual" : "single")
+                }
+              >
+                <option value="single">普通群发（所有收件人收到同一封邮件）</option>
+                <option value="individual">分别群发（每位收件人单独一封邮件）</option>
+              </select>
+            </Field>
+
             {mode !== "new" ? (
               <Field label="源邮件 ID" hint="从线程页生成回复时自动填入" htmlFor="draft-source">
                 <input
@@ -453,7 +639,87 @@ export default function DraftsPage() {
               </Field>
             ) : null}
 
-            <Field label="收件人" hint="多个地址用逗号或空格分隔" htmlFor="draft-to">
+            <div className="item-card" style={{ padding: 12 }}>
+              <div className="flex gap-2 items-center wrap mb-2">
+                <span className="section-label" style={{ margin: 0 }}>
+                  从联系人或分组选择
+                </span>
+                <div className="segmented">
+                  {(
+                    [
+                      ["to", "加入收件人"],
+                      ["cc", "加入抄送"],
+                      ["bcc", "加入密送"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={cn("segmented-btn", recipientTarget === value && "active")}
+                      onClick={() => setRecipientTarget(value)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span className="grow" />
+                <input
+                  className="input input-sm"
+                  style={{ maxWidth: 220 }}
+                  value={contactSearch}
+                  onChange={(event) => setContactSearch(event.target.value)}
+                  placeholder="搜索联系人…"
+                />
+              </div>
+              <div className="flex gap-2 wrap mb-2">
+                {groups.length === 0 ? (
+                  <span className="text-xs text-faint">
+                    还没有分组，可在“联系人与分组”页面创建并分配联系人。
+                  </span>
+                ) : (
+                  groups.map((group) => (
+                    <Button
+                      key={group.id}
+                      size="sm"
+                      variant="secondary"
+                      icon="tag"
+                      onClick={() => addGroupToRecipient(group)}
+                    >
+                      {group.name}（{group.member_count}）
+                    </Button>
+                  ))
+                )}
+              </div>
+              <div
+                className="flex gap-2 wrap"
+                style={{ maxHeight: 130, overflowY: "auto" }}
+              >
+                {filteredContactsForPicker.length === 0 ? (
+                  <span className="text-xs text-faint">暂无匹配的已保存联系人</span>
+                ) : (
+                  filteredContactsForPicker.map((contact) => (
+                    <Button
+                      key={contact.id}
+                      size="sm"
+                      variant="ghost"
+                      icon="user"
+                      onClick={() => addRecipientsTo(recipientTarget, [contact.email_address])}
+                    >
+                      {contact.display_name || contact.email_address}
+                    </Button>
+                  ))
+                )}
+              </div>
+              <p className="text-xs text-faint" style={{ marginTop: 8 }}>
+                当前点击将追加到“{targetLabel}”；也可以在下方输入框中手动输入新的邮箱地址。
+              </p>
+            </div>
+
+            <Field
+              label="收件人"
+              hint="多个地址用逗号或空格分隔，可从上方联系人或分组快速添加"
+              htmlFor="draft-to"
+            >
               <input
                 id="draft-to"
                 className="input"
@@ -501,6 +767,60 @@ export default function DraftsPage() {
                 rows={12}
                 placeholder="在这里撰写邮件正文…"
               />
+            </Field>
+
+            <Field
+              label="附件"
+              hint="支持 PDF、Office、图片、文本、压缩包等常见格式；单个文件不超过 25MB，最多 20 个。"
+            >
+              <div className="stack-sm">
+                <div className="flex gap-2 items-center wrap">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    style={{ display: "none" }}
+                    onChange={(event) => void uploadAttachmentFiles(event.target.files)}
+                  />
+                  <Button
+                    variant="secondary"
+                    icon="paperclip"
+                    loading={attachmentBusy}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    添加附件
+                  </Button>
+                  <span className="text-xs text-faint">
+                    {attachments.length > 0 ? `已添加 ${attachments.length} 个附件` : "暂无附件"}
+                  </span>
+                </div>
+                {attachments.length > 0 ? (
+                  <div className="stack-sm">
+                    {attachments.map((attachment) => (
+                      <div key={attachment.id} className="attachment-row">
+                        <div className="attachment-head">
+                          <div className="attachment-name">
+                            <Icon name="paperclip" size={15} className="text-muted" />
+                            <span className="truncate">{attachment.filename}</span>
+                            <span className="attachment-meta">
+                              {formatBytes(attachment.size_bytes)} · {attachment.mime_type}
+                            </span>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="danger-soft"
+                            icon="trash"
+                            disabled={attachmentBusy}
+                            onClick={() => void removeAttachment(attachment)}
+                          >
+                            移除
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             </Field>
 
             {!selectedId ? (
@@ -576,6 +896,7 @@ export default function DraftsPage() {
               <thead>
                 <tr>
                   <th>状态</th>
+                  <th>收件人</th>
                   <th>尝试次数</th>
                   <th>发送时间</th>
                   <th>错误信息</th>
@@ -590,6 +911,7 @@ export default function DraftsPage() {
                         {outboxStatusLabel(item.status)}
                       </Badge>
                     </td>
+                    <td>{item.recipient_address || "—"}</td>
                     <td>
                       {item.attempts} / {item.max_attempts}
                     </td>
@@ -598,7 +920,18 @@ export default function DraftsPage() {
                       {item.last_error || "—"}
                     </td>
                     <td style={{ textAlign: "right" }}>
-                      {["failed", "queued"].includes(item.status) && item.draft_id ? (
+                      {item.status === "sent" && item.thread_id ? (
+                        <Link
+                          href={`/inbox/thread/${item.thread_id}${
+                            item.message_id ? `?message=${item.message_id}` : ""
+                          }`}
+                          className="btn btn-secondary btn-sm"
+                          style={{ textDecoration: "none" }}
+                        >
+                          <Icon name="eye" size={14} />
+                          查看
+                        </Link>
+                      ) : ["failed", "queued"].includes(item.status) && item.draft_id ? (
                         <Button
                           size="sm"
                           variant="secondary"
