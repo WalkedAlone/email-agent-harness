@@ -9,6 +9,7 @@ import {
   type ChatFileReference,
   type ChatMemory,
   type ChatMessage,
+  type SearchHistoryItem,
 } from "@harness/api-client";
 import {
   Avatar,
@@ -98,6 +99,7 @@ interface ChatDialogProps {
   open: boolean;
   onClose: () => void;
   initialConversationId?: string | null;
+  onConversationChange?: (conversationId: string | null) => void;
   initialReferences?: ChatReference[];
   initialThreadId?: string | null;
   initialMessageId?: string | null;
@@ -122,6 +124,7 @@ export function ChatDialog({
   open,
   onClose,
   initialConversationId = null,
+  onConversationChange,
   initialReferences = [],
   initialThreadId = null,
   initialMessageId = null,
@@ -164,6 +167,7 @@ export function ChatDialog({
   const [pickerBusy, setPickerBusy] = useState(false);
   const [pickerError, setPickerError] = useState("");
   const [sideTab, setSideTab] = useState<"conversations" | "memories">("conversations");
+  const [recentSearches, setRecentSearches] = useState<SearchHistoryItem[]>([]);
   const [memoryInput, setMemoryInput] = useState("");
   const [memoryKind, setMemoryKind] = useState("fact");
   const [memoryBusy, setMemoryBusy] = useState(false);
@@ -204,6 +208,10 @@ export function ChatDialog({
         setError(caught instanceof Error ? caught.message : "加载对话失败");
       })
       .finally(() => setLoadingList(false));
+    client
+      .searchHistory(token, { limit: 6 })
+      .then(setRecentSearches)
+      .catch(() => setRecentSearches([]));
     if (initialConversationId) {
       setLoadingActive(true);
       client
@@ -218,8 +226,10 @@ export function ChatDialog({
         })
         .finally(() => setLoadingActive(false));
     }
+    // Only restore conversation state when the dialog opens/context changes;
+    // parent echoes of the active conversation id must not reset the composer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialConversationId, initialThreadId, initialMessageId, referenceKey]);
+  }, [open, initialThreadId, initialMessageId, referenceKey]);
 
   useEffect(() => {
     if (!open) return;
@@ -261,6 +271,7 @@ export function ChatDialog({
     try {
       const detail = await createApiClient().chatConversation(token, conversationId);
       setActive(detail);
+      onConversationChange?.(detail.id);
       setReferences(referencesFromConversation(detail));
       setFileReferences(filesFromConversation(detail));
       setContextUsage(null);
@@ -276,6 +287,7 @@ export function ChatDialog({
 
   function newConversation() {
     setActive(null);
+    onConversationChange?.(null);
     setInput("");
     setError("");
     setSaveToMemory(false);
@@ -306,7 +318,10 @@ export function ChatDialog({
     if (!ok) return;
     try {
       await createApiClient().deleteChatConversation(token, conversation.id);
-      if (active?.id === conversation.id) setActive(null);
+      if (active?.id === conversation.id) {
+        setActive(null);
+        onConversationChange?.(null);
+      }
       await refreshSidebar();
       toast.success("对话已删除");
     } catch (caught) {
@@ -656,6 +671,7 @@ export function ChatDialog({
           message_id: initialMessageId || undefined,
         });
         conversationId = created.id;
+        onConversationChange?.(created.id);
       }
       const conversationScope = active?.scope || initialScope;
       const conversationAccountIds =
@@ -672,23 +688,7 @@ export function ChatDialog({
           : { scope: conversationScope, account_ids: conversationAccountIds }),
       });
       setContextUsage(sent.context_usage ?? null);
-      setFileReferences(
-        (sent.referenced_files ?? []).slice(0, MAX_REFERENCE_FILES),
-      );
-      if (!isEmailConversation && sent.referenced_messages?.length) {
-        const seen = new Set<string>();
-        const nextReferences: ChatReference[] = [];
-        for (const citation of sent.referenced_messages) {
-          if (seen.has(citation.message_id)) continue;
-          seen.add(citation.message_id);
-          nextReferences.push({
-            id: citation.message_id,
-            subject: citation.subject || "(无主题)",
-          });
-          if (nextReferences.length >= MAX_REFERENCES) break;
-        }
-        setReferences(nextReferences);
-      }
+      // References stay exactly as selected by the user; never auto-replace them.
       setInput("");
       setSaveToMemory(false);
       const [detail, conversationList, memoryList] = await Promise.all([
@@ -697,8 +697,13 @@ export function ChatDialog({
         client.chatMemories(token),
       ]);
       setActive(detail);
+      onConversationChange?.(detail.id);
       setConversations(conversationList);
       setMemories(memoryList);
+      client
+        .searchHistory(token, { limit: 6 })
+        .then(setRecentSearches)
+        .catch(() => undefined);
     } catch (caught) {
       const detail = caught instanceof Error ? caught.message : "发送失败";
       setError(detail);
@@ -992,7 +997,7 @@ export function ChatDialog({
                 ) : null}
               </div>
               <div className="chat-memory-indicators">
-                <span title="上下文预算包含系统提示、长期记忆、引用邮件/附件结果与会话历史">
+                <span title="上下文预算包含系统提示、工具定义、长期记忆、用户引用、工具结果、压缩摘要与会话历史">
                   <Icon name="database" size={12} />
                   上下文窗口{" "}
                   {contextUsage
@@ -1008,6 +1013,18 @@ export function ChatDialog({
                     : active?.messages.length ?? 0}{" "}
                   条
                 </span>
+                {contextUsage?.history_compressed ? (
+                  <span title={`已压缩较早的 ${contextUsage.compressed_messages ?? 0} 条历史消息`}>
+                    <Icon name="layers" size={12} />
+                    已压缩 {contextUsage.compressed_messages ?? 0} 条
+                  </span>
+                ) : null}
+                {contextUsage && (contextUsage.tool_schema_tokens ?? 0) > 0 ? (
+                  <span title="工具定义与工具结果上下文">
+                    <Icon name="zap" size={12} />
+                    工具 {contextUsage.tool_schema_tokens ?? 0} tokens
+                  </span>
+                ) : null}
                 <span>
                   <Icon name="sparkles" size={12} />
                   长期记忆：{enabledMemoryCount} 条已启用
@@ -1058,9 +1075,29 @@ export function ChatDialog({
                   {isEmailContext
                     ? "AI 会读取当前邮件内容与手动添加的引用邮件，并结合长期记忆和完整历史回答；在下方继续追问即可。"
                     : references.length > 0 || fileReferences.length > 0
-                      ? `已引用 ${references.length} 封邮件、${fileReferences.length} 个文件，输入问题即可开始问答。`
-                      : "直接输入问题：AI 会自动检索相关邮件并给出带引用的回答，支持连续追问；也可在下方添加引用邮件、本地文件或从电脑上传文件。"}
+                      ? `已手动引用 ${references.length} 封邮件、${fileReferences.length} 个文件，输入问题即可开始问答。`
+                      : "直接输入问题：AI 会识别意图并按需调用检索工具作为内部依据；引用邮件与文件由你手动添加，系统不会自动把邮件或文件加入引用列表。"}
                 </p>
+                {recentSearches.length > 0 ? (
+                  <div className="chat-empty-history">
+                    <span className="text-xs text-faint">最近搜索</span>
+                    <div className="flex gap-2 wrap justify-center">
+                      {recentSearches.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="chip chip-outline"
+                          onClick={() => setInput(item.query)}
+                        >
+                          <Icon name="clock" size={12} />
+                          <span className="truncate" style={{ maxWidth: 220 }}>
+                            {item.query}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ) : (
               active.messages.map((message) => {
@@ -1091,6 +1128,24 @@ export function ChatDialog({
                       </span>
                     </div>
                     <div className="chat-bubble pre-wrap">{message.content}</div>
+                    {!isUser && (message.tool_calls?.length ?? 0) > 0 ? (
+                      <div className="chat-tool-calls">
+                        {message.tool_calls?.map((tool, index) => (
+                          <span
+                            key={`${tool.name}-${index}`}
+                            className={cn(
+                              "chat-tool-chip",
+                              tool.status !== "ok" && "error",
+                            )}
+                            title={JSON.stringify(tool.arguments ?? {})}
+                          >
+                            <Icon name="zap" size={12} />
+                            {tool.label || tool.name}
+                            {tool.summary ? ` · ${tool.summary}` : ""}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null}
                     {!isUser && message.citations.length > 0 ? (
                       <div className="chat-citations">
                         <span className="text-xs text-muted">
@@ -1229,7 +1284,7 @@ export function ChatDialog({
               <div className="text-xs text-faint">
                 {isEmailContext || active?.kind === "email"
                   ? "当前对话已绑定邮件上下文，也可手动添加邮件或本地文件作为引用"
-                  : "未手动引用邮件时，将自动检索相关邮件（最多 10 封）；也可手动添加邮件、本地文件或从电脑上传文件"}
+                  : "引用邮件与文件由你手动选择，系统不会自动引用；未引用时 AI 可按需调用检索工具作为内部依据"}
               </div>
             )}
             {pickerOpen ? (

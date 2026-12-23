@@ -77,6 +77,8 @@ class ChatMessageResponse(BaseModel):
     referenced_messages: list[Citation] = []
     referenced_file_ids: list[str] = []
     referenced_files: list[ChatFileReference] = []
+    intent: str | None = None
+    tool_calls: list[dict[str, Any]] = []
     model: str | None = None
     usage: ModelUsageResponse | None = None
     created_at: datetime
@@ -103,6 +105,8 @@ class ChatSendResponse(BaseModel):
     referenced_messages: list[Citation] = []
     referenced_files: list[ChatFileReference] = []
     context_usage: dict[str, Any] | None = None
+    intent: str | None = None
+    tool_calls: list[dict[str, Any]] = []
     model: str | None = None
     usage: ModelUsageResponse | None = None
 

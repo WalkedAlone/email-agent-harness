@@ -135,6 +135,7 @@ export interface SyncResult {
   tasks_created?: number;
   events_created?: number;
   notifications_created?: number;
+  vectors_indexed?: number;
   status: string;
   last_sync_at: string | null;
 }
@@ -157,6 +158,17 @@ export interface SearchResponse {
   scope: string;
   results: SearchResultItem[];
   total: number;
+}
+
+export interface SearchHistoryItem {
+  id: string;
+  query: string;
+  kind: string;
+  scope: string;
+  account_ids: string[];
+  result_count: number;
+  meta: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface Citation {
@@ -264,6 +276,17 @@ export interface ChatFileReference {
   text_chars: number;
 }
 
+export interface ChatToolCall {
+  name: string;
+  label?: string;
+  arguments: Record<string, unknown>;
+  status: string;
+  summary: string;
+  result_count: number;
+  message_ids: string[];
+  file_ids: string[];
+}
+
 export interface ChatMessage {
   id: string;
   conversation_id: string;
@@ -274,6 +297,8 @@ export interface ChatMessage {
   referenced_messages: Citation[];
   referenced_file_ids: string[];
   referenced_files: ChatFileReference[];
+  intent?: string | null;
+  tool_calls?: ChatToolCall[];
   model: string | null;
   usage: ModelUsage | null;
   created_at: string;
@@ -299,14 +324,27 @@ export interface ChatContextUsage {
   input_budget_tokens: number;
   output_reserve_tokens: number;
   estimated_input_tokens: number;
+  remaining_tokens?: number;
   system_tokens: number;
+  tool_schema_tokens?: number;
+  tool_context_tokens?: number;
   memory_tokens: number;
   email_context_tokens: number;
   file_context_tokens?: number;
+  conversation_summary_tokens?: number;
   history_tokens: number;
   history_messages_included: number;
   history_messages_total: number;
   history_truncated: boolean;
+  history_compressed?: boolean;
+  compressed_messages?: number;
+  compression_threshold_tokens?: number;
+  compression_triggered?: boolean;
+  context_policy?: string;
+  context_sections?: string[];
+  intent?: string;
+  tool_calls?: number;
+  tool_rounds?: number;
   referenced_email_count: number;
   referenced_file_count?: number;
 }
@@ -319,6 +357,8 @@ export interface ChatSendResult {
   referenced_messages: Citation[];
   referenced_files: ChatFileReference[];
   context_usage: ChatContextUsage | null;
+  intent?: string | null;
+  tool_calls?: ChatToolCall[];
   model: string | null;
   usage: ModelUsage | null;
 }
@@ -1047,6 +1087,17 @@ export class ApiClient {
     },
   ): Promise<AskResponse> {
     return this.post("/api/v1/email/ask", body, token);
+  }
+
+  searchHistory(
+    token: string,
+    params: { limit?: number; kind?: string } = {},
+  ): Promise<SearchHistoryItem[]> {
+    return this.get(`/api/v1/email/search-history${queryString(params)}`, token);
+  }
+
+  clearSearchHistory(token: string): Promise<{ message: string }> {
+    return this.delete("/api/v1/email/search-history", token);
   }
 
   triage(token: string, messageId: string): Promise<TriageResult> {

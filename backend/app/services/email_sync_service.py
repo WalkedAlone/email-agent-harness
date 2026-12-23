@@ -499,6 +499,7 @@ def sync_account(
         "threads_created": 0,
         "attachments_created": 0,
         "attachments_extracted": 0,
+        "vectors_indexed": 0,
         "folders_synced": 0,
         "auto_triaged": 0,
         "auto_summarized": 0,
@@ -548,6 +549,10 @@ def sync_account(
                     created, thread_created, attachments_created, message = _upsert_message(
                         db, account, folder, raw
                     )
+                    from app.services import vector_index_service
+
+                    if vector_index_service.index_message(db, message) is not None:
+                        counts["vectors_indexed"] += 1
                     if created:
                         counts["messages_created"] += 1
                         from app.services.rule_service import evaluate_rules_for_message
@@ -597,6 +602,12 @@ def sync_account(
         counts["attachments_extracted"] = _auto_extract_attachments(
             db, user, account.id, created_inbox
         )
+        from app.services import vector_index_service
+
+        counts["vectors_indexed"] += vector_index_service.index_missing_for_account(
+            db, account.id, limit=1000
+        )
+        db.commit()
         counts.update(_auto_analyze_new_messages(db, user, created_inbox))
         counts["notifications_created"] = _create_new_mail_notifications(
             db, user, created_inbox

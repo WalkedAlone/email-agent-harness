@@ -26,6 +26,7 @@ from app.models.p2 import (
     UserModelSetting,
 )
 from app.models.p3 import DataTombstone, DeletionJob, LegalHold
+from app.models.retrieval import EmailEmbedding, SearchHistory
 from app.models.system import SystemSetting
 from app.models.triage import TriageExample
 from app.models.usage import UsageLedger
@@ -49,6 +50,7 @@ __all__ = [
     "EmailAccount",
     "EmailContact",
     "EmailDraft",
+    "EmailEmbedding",
     "EmailMessage",
     "EmailThread",
     "ExtractedEvent",
@@ -61,6 +63,7 @@ __all__ = [
     "OutboxItem",
     "RefreshToken",
     "RuleRun",
+    "SearchHistory",
     "SyncCursor",
     "SystemSetting",
     "TriageExample",

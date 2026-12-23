@@ -6,6 +6,7 @@ Commands:
   python -m app.cli retention-cleanup
   python -m app.cli apply-tombstones
   python -m app.cli process-outbox
+  python -m app.cli reindex-vectors
 """
 
 from __future__ import annotations
@@ -123,6 +124,21 @@ def cmd_process_outbox(_args: argparse.Namespace) -> int:
         session.close()
 
 
+def cmd_reindex_vectors(args: argparse.Namespace) -> int:
+    from app.services.vector_index_service import index_missing_for_all_accounts
+
+    session = get_session_factory()()
+    try:
+        result = index_missing_for_all_accounts(
+            session, limit_per_account=max(1, int(args.limit))
+        )
+        session.commit()
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+        return 0
+    finally:
+        session.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="app.cli", description="Enterprise email harness local CLI")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -154,6 +170,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     outbox = sub.add_parser("process-outbox", help="Process queued outbox items")
     outbox.set_defaults(func=cmd_process_outbox)
+
+    vectors = sub.add_parser(
+        "reindex-vectors", help="Backfill missing email vector embeddings"
+    )
+    vectors.add_argument("--limit", type=int, default=5000)
+    vectors.set_defaults(func=cmd_reindex_vectors)
     return parser
 
 

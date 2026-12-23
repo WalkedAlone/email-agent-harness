@@ -14,6 +14,7 @@ from app.core.time import ensure_utc
 from app.models.email import Attachment, EmailAccount, EmailMessage, EmailThread, MailboxFolder
 from app.models.user import User
 from app.retrieval.hybrid import hybrid_search
+from app.services import vector_index_service
 from app.services.email_account_service import list_accounts
 
 
@@ -525,7 +526,22 @@ def search_messages(
         _message_fields(message, attachment_texts.get(message.id, ""))
         for message in messages
     ]
-    hybrid_hits = hybrid_search(documents, query, limit)
+    vector_scores = vector_index_service.vector_scores_for_messages(db, messages, query)
+    vector_by_index = {
+        index: vector_scores[message.id]
+        for index, message in enumerate(messages)
+        if message.id in vector_scores
+    }
+    hybrid_hits = hybrid_search(
+        documents,
+        query,
+        limit,
+        bm25_weight=0.35,
+        keyword_weight=0.30,
+        ngram_weight=0.10,
+        vector_weight=0.25,
+        vector_scores=vector_by_index or None,
+    )
     hits: list[tuple[int, float]] = [
         (hit.doc_id, hit.score) for hit in hybrid_hits
     ]

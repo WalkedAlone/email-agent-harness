@@ -13,6 +13,7 @@ from app.models.email import Attachment, EmailAccount, EmailMessage, EmailThread
 from app.models.p2 import ExtractedEvent, ExtractedTask, Notification
 from app.models.p3 import DataTombstone, DeletionJob, LegalHold
 from app.models.user import User
+from app.services import vector_index_service
 from app.services.audit_service import record_audit
 
 PROTECTING_HOLD_STATUSES = {"pending_approval", "active", "release_pending"}
@@ -123,6 +124,7 @@ def soft_delete_message(db: Session, user: User, message_id: str, reason: str = 
     if message.deleted_at is None:
         message.deleted_at = utc_now()
         message.deleted_by = user.id
+        vector_index_service.delete_message_embedding(db, message.id)
         record_audit(
             db,
             "email.message_trashed",
@@ -141,6 +143,7 @@ def restore_message(db: Session, user: User, message_id: str) -> EmailMessage:
         raise AppError("message_not_trashed", "Message is not in trash.", status_code=400)
     message.deleted_at = None
     message.deleted_by = None
+    vector_index_service.index_message(db, message)
     record_audit(
         db,
         "email.message_restored",
@@ -156,6 +159,7 @@ def _purge_message_core(db: Session, message: EmailMessage, reason: str) -> dict
     message_id = message.id
     thread_id = message.thread_id
     account_id = message.account_id
+    vector_index_service.delete_message_embedding(db, message_id)
     attachments = db.query(Attachment).filter(Attachment.message_id == message_id).delete()
     tasks = db.query(ExtractedTask).filter(ExtractedTask.message_id == message_id).delete()
     events = db.query(ExtractedEvent).filter(ExtractedEvent.message_id == message_id).delete()

@@ -39,6 +39,7 @@ from app.schemas.email import (
     GmailOAuthStartResponse,
     GmailWatchResponse,
     MessageSummaryResponse,
+    SearchHistoryItem,
     SearchRequest,
     SearchResponse,
     SyncRequest,
@@ -57,6 +58,7 @@ from app.services import (
     email_ai_service,
     email_query_service,
     email_sync_service,
+    search_history_service,
 )
 from app.services.auto_sync_service import sync_account_in_background
 from app.services.bootstrap_service import is_bootstrap_completed
@@ -386,7 +388,49 @@ def search_emails(
         has_attachments=payload.has_attachments,
         limit=payload.limit,
     )
+    search_history_service.record_search(
+        db,
+        user,
+        query=payload.query,
+        kind="search",
+        scope=payload.scope,
+        account_ids=payload.account_ids,
+        result_count=result.get("total", len(result.get("results", []))),
+        meta={
+            "filters": {
+                "date_from": payload.date_from.isoformat() if payload.date_from else None,
+                "date_to": payload.date_to.isoformat() if payload.date_to else None,
+                "folder_role": payload.folder_role,
+                "unread": payload.unread,
+                "has_attachments": payload.has_attachments,
+            }
+        },
+    )
+    db.commit()
     return SearchResponse(**result)
+
+
+@router.get("/search-history", response_model=list[SearchHistoryItem])
+def list_search_history(
+    limit: int = Query(default=8, ge=1, le=50),
+    kind: str | None = Query(default=None, max_length=16),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[SearchHistoryItem]:
+    return [
+        SearchHistoryItem(**item)
+        for item in search_history_service.list_history(db, user, limit=limit, kind=kind)
+    ]
+
+
+@router.delete("/search-history", response_model=MessageResponse)
+def clear_search_history(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> MessageResponse:
+    removed = search_history_service.clear_history(db, user)
+    db.commit()
+    return MessageResponse(message=f"Cleared {removed} search history items.")
 
 
 @router.post("/ask", response_model=AskResponse)
@@ -396,6 +440,16 @@ def ask_emails(
     db: Session = Depends(get_db),
 ) -> AskResponse:
     result = email_ai_service.ask_email_question(db, user, payload)
+    search_history_service.record_search(
+        db,
+        user,
+        query=payload.question,
+        kind="qa",
+        scope=payload.scope,
+        account_ids=payload.account_ids,
+        result_count=len(result.get("citations", [])),
+    )
+    db.commit()
     return AskResponse(**result)
 
 

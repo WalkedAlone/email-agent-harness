@@ -114,6 +114,7 @@ class Settings(BaseSettings):
     chat_email_excerpt_chars: int = 120_000
     chat_attachment_excerpt_chars: int = 120_000
     chat_history_fetch_limit: int = 2000
+    chat_context_compress_ratio: float = 0.82
     chat_max_reference_emails: int = 10
     chat_max_reference_files: int = 10
     chat_long_term_memory_limit: int = 50

@@ -419,6 +419,12 @@ def extract_attachment(
             resource_id=attachment.id,
             details={"mime_type": attachment.mime_type, "pages": pages, "chars": len(truncated)},
         )
+        try:
+            from app.services import vector_index_service
+
+            vector_index_service.index_message_by_id(db, attachment.message_id)
+        except Exception:  # noqa: BLE001
+            pass
     except AppError:
         db.commit()
         raise

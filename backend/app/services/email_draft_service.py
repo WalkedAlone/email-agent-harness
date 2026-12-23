@@ -145,6 +145,12 @@ def _record_sent_message(
                 )
             )
         db.flush()
+        try:
+            from app.services import vector_index_service
+
+            vector_index_service.index_message(db, message)
+        except Exception:  # noqa: BLE001
+            pass
     thread.message_count = int(
         db.scalar(
             select(func.count(EmailMessage.id)).where(

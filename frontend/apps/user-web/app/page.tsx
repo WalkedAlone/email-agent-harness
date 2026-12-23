@@ -270,7 +270,13 @@ export default function HomePage() {
                 <Link
                   key={thread.id}
                   href={`/inbox/thread/${thread.id}`}
-                  className="home-summary-card"
+                  className={cn(
+                    "home-summary-card",
+                    category === "urgent" && "triage-urgent",
+                    category === "normal" && "triage-normal",
+                    category === "ignore" && "triage-ignore",
+                    !category && "triage-pending",
+                  )}
                 >
                   <div className="home-summary-card-top">
                     {category ? (

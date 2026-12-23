@@ -69,6 +69,8 @@ class ChatMessage(Base):
     referenced_messages: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
     referenced_file_ids: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     referenced_files: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    intent: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tool_calls: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
     model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     usage: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

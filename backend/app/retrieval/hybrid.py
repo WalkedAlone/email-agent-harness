@@ -26,6 +26,7 @@ from app.retrieval.bm25 import build_index, search_index_terms
 DEFAULT_BM25_WEIGHT = 0.5
 DEFAULT_KEYWORD_WEIGHT = 0.4
 DEFAULT_NGRAM_WEIGHT = 0.1
+DEFAULT_VECTOR_WEIGHT = 0.35
 
 DEFAULT_FIELD_WEIGHTS: dict[str, float] = {
     "subject": 3.2,
@@ -227,6 +228,7 @@ class HybridHit:
     bm25: float
     keyword: float
     ngram: float
+    vector: float = 0.0
 
 
 def _dedupe(values: Sequence[str]) -> tuple[str, ...]:
@@ -435,13 +437,18 @@ def hybrid_search(
     bm25_weight: float = DEFAULT_BM25_WEIGHT,
     keyword_weight: float = DEFAULT_KEYWORD_WEIGHT,
     ngram_weight: float = DEFAULT_NGRAM_WEIGHT,
+    vector_scores: Mapping[int, float] | None = None,
+    vector_weight: float = DEFAULT_VECTOR_WEIGHT,
 ) -> list[HybridHit]:
     if not documents or limit <= 0:
         return []
     plan = build_query_plan(query)
     if not plan.terms and not plan.phrases:
         return []
+    has_vector = vector_scores is not None
     total_weight = bm25_weight + keyword_weight + ngram_weight
+    if has_vector:
+        total_weight += max(0.0, vector_weight)
     if total_weight <= 0:
         raise ValueError("Hybrid retrieval weights must sum to a positive value.")
 
@@ -468,21 +475,31 @@ def hybrid_search(
     bm25_normalized = _normalized_scores(bm25_scores)
     keyword_normalized = _normalized_scores(keyword_scores)
     ngram_normalized = _normalized_scores(ngram_scores)
+    vector_map = {
+        doc_id: max(0.0, float(score))
+        for doc_id, score in (vector_scores or {}).items()
+        if score > 0
+    }
+    vector_normalized = _normalized_scores(vector_map)
 
     candidate_ids = set(bm25_normalized) | set(keyword_normalized)
     for doc_id, score in ngram_scores.items():
         if score >= 0.2:
+            candidate_ids.add(doc_id)
+    for doc_id, score in vector_map.items():
+        if score >= 0.08:
             candidate_ids.add(doc_id)
     if not candidate_ids:
         return []
 
     hits: list[HybridHit] = []
     for doc_id in candidate_ids:
-        score = (
-            bm25_weight * bm25_normalized.get(doc_id, 0.0)
-            + keyword_weight * keyword_normalized.get(doc_id, 0.0)
-            + ngram_weight * ngram_normalized.get(doc_id, 0.0)
-        ) / total_weight
+        score = bm25_weight * bm25_normalized.get(doc_id, 0.0)
+        score += keyword_weight * keyword_normalized.get(doc_id, 0.0)
+        score += ngram_weight * ngram_normalized.get(doc_id, 0.0)
+        if has_vector:
+            score += max(0.0, vector_weight) * vector_normalized.get(doc_id, 0.0)
+        score = score / total_weight
         if score <= 0:
             continue
         hits.append(
@@ -492,6 +509,7 @@ def hybrid_search(
                 bm25=bm25_scores.get(doc_id, 0.0),
                 keyword=keyword_scores.get(doc_id, 0.0),
                 ngram=ngram_scores.get(doc_id, 0.0),
+                vector=vector_map.get(doc_id, 0.0),
             )
         )
     hits.sort(
@@ -500,6 +518,7 @@ def hybrid_search(
             -hit.bm25,
             -hit.keyword,
             -hit.ngram,
+            -hit.vector,
             hit.doc_id,
         )
     )

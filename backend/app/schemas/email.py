@@ -169,6 +169,7 @@ class SyncResponse(BaseModel):
     threads_created: int
     attachments_created: int
     attachments_extracted: int = 0
+    vectors_indexed: int = 0
     auto_triaged: int = 0
     auto_summarized: int = 0
     tasks_created: int = 0
@@ -211,6 +212,17 @@ class SearchResponse(BaseModel):
     scope: str
     results: list[SearchResultItem] = []
     total: int
+
+
+class SearchHistoryItem(BaseModel):
+    id: str
+    query: str
+    kind: str = "search"
+    scope: str = "primary"
+    account_ids: list[str] = []
+    result_count: int = 0
+    meta: dict[str, Any] = {}
+    created_at: datetime
 
 
 class Citation(BaseModel):

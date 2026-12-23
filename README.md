@@ -4,6 +4,18 @@ An enterprise intranet email agent platform. Employees can connect multiple emai
 
 The project includes an employee web app and an admin console, with support for Gmail OAuth, IMAP/SMTP, a mock mailbox for demos, OpenAI-compatible model gateways, and a local OCR service.
 
+## Screenshots
+
+| Dashboard | Unified Inbox |
+| --- | --- |
+| ![Dashboard](docs/screenshots/home.png) | ![Unified Inbox](docs/screenshots/inbox.png) |
+| **Hybrid Search & Recent History** | **AI Q&A** |
+| ![Search](docs/screenshots/search.png) | ![AI Q&A](docs/screenshots/qa.png) |
+
+<p align="center">
+  <img src="docs/screenshots/chat.png" alt="AI chat with tools and context management" width="88%" />
+</p>
+
 ## Core Capabilities
 
 ### Mailbox Integration & Sync
@@ -11,12 +23,17 @@ The project includes an employee web app and an admin console, with support for 
 - Supports Gmail OAuth, Gmail app passwords, IMAP/SMTP, and a mock mailbox
 - Supports initial sync, incremental sync, background scheduled sync, and Gmail Pub/Sub push notifications
 - Provides a unified inbox, threads, account filters, unread filters, and attachment management
-- Supports cross-account hybrid retrieval combining BM25, exact keyword/phrase matching, field-aware scoring, and character n-gram similarity
+- Maintains an email vector index automatically: new synced/sent emails and extracted attachment text are embedded; trashing or deleting an email removes its vectors and restoring rebuilds them
+- Supports cross-account hybrid retrieval fusing local vector similarity, BM25, exact keyword/phrase matching, field-aware scoring, and character n-gram similarity
+- Shows recent search and AI Q&A history, preserving search/QA workspace state when switching tabs or navigating back
 
 ### Email Agent
 
-- Automatically generates email triage, thread summaries, and daily digests
-- Supports search Q&A, email chat, thread chat, and up to 10 referenced emails
+- Automatically generates email triage, thread summaries, and daily digests; the dashboard color-codes urgent, normal, and ignore results
+- Recognizes user intent and calls tools such as `search_emails`, `get_email`, `search_chat_files`, `list_tasks`, and `save_memory`
+- Keeps referenced emails and files under user control: the system never auto-attaches search results to the reference list; tool results are internal evidence only
+- Uses a 1M-token context manager that budgets the system prompt, tool definitions, long-term memory, user references, tool results, recent history, and compressed older turns
+- Compresses older conversation turns into a bounded summary when context approaches its configurable threshold while keeping recent turns verbatim
 - Supports short-term conversation context and searchable, manageable long-term memory
 - Supports human triage corrections and calibration samples
 - Extracts tasks, meetings, deadlines, relative dates in Chinese and English, and time zones
@@ -52,6 +69,15 @@ The project includes an employee web app and an admin console, with support for 
 - Supports retention policies, legal holds, data export, and audit-log export
 - Supports backup, restore, upgrade, rollback, health checks, and HTTPS reverse proxy
 
+## Hybrid Retrieval & Context Management
+
+- **Vector index lifecycle**: each message stores a deterministic local embedding in `email_embeddings`; sync and send flows index new mail, attachment extraction refreshes the message embedding, and trash/permanent delete remove vectors (restore re-indexes).
+- **Multi-signal ranking**: vector cosine similarity, BM25, field-aware keyword/phrase coverage (subject, sender, body, attachments), and character n-gram matching are normalized and fused for search, email Q&A, chat tools, and document search.
+- **Intent-aware tools**: chat detects search, file, task, memory, reference-Q&A, and email-thread intents; tools are executed through a structured `<tool_call>` protocol with at most two tool rounds per turn.
+- **User-controlled references**: only emails/files explicitly selected by the user appear in `referenced_messages` / `referenced_files`; tool results are internal evidence and never auto-attached.
+- **1M-token context manager**: budgets system prompt, tool definitions, long-term memory, user references, tool results, recent history, and compressed summaries separately; when usage approaches the configurable compression threshold, older turns are summarized and recent turns stay verbatim.
+- **Persistent workspace**: search and Q&A tabs keep independent state across tab switches and route navigation, and recent search/Q&A/chat queries are stored per user.
+
 ## Architecture
 
 ```text
@@ -67,10 +93,12 @@ Agent Runtime      Email Connectors
   |                    |
   +--> Model Gateway    +--> Gmail API
   +--> Hybrid Retrieval +--> IMAP / SMTP
-  +--> Tool Registry    +--> Mock Mailbox
+  |    (Vector + BM25    +--> Mock Mailbox
+  |     + Keywords)
+  +--> Tool Registry
   |
   v
-PostgreSQL + Redis + MinIO + Local OCR
+PostgreSQL (email + vector index) + Redis + MinIO + Local OCR
 ```
 
 Main layers:
@@ -82,7 +110,7 @@ Main layers:
 - `backend/app/api`: REST API and authentication dependencies
 - `backend/app/agent`: Agent Runtime, tool protocol, and human approval
 - `backend/app/connectors/email`: Gmail, IMAP/SMTP, and Mock connectors
-- `backend/app/retrieval`: BM25, keyword/field hybrid retrieval, and document retrieval
+- `backend/app/retrieval`: vector embeddings, BM25, keyword/phrase/field hybrid retrieval, and document retrieval
 - `backend/app/llm`: model gateway and task routing
 - `backend/app/services`: sync, drafts, chat, attachments, extraction, usage, and other business services
 - `backend/migrations`: Alembic database migrations
@@ -95,8 +123,8 @@ See [`docs/enterprise-harness-design.md`](docs/enterprise-harness-design.md) for
 | Layer | Technology |
 | --- | --- |
 | Backend | Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy 2, Alembic |
-| Data Stores | PostgreSQL, Redis, MinIO |
-| Retrieval & Agent | Hybrid lexical retrieval (BM25 + keyword/phrase + field weights + n-gram fusion), custom Agent Runtime, OpenAI-compatible model gateway |
+| Data Stores | PostgreSQL (relational data + email vector index), Redis, MinIO |
+| Retrieval & Agent | Vector + BM25 + keyword/phrase + field weights + n-gram hybrid retrieval, intent-aware tool calling, DeepSeek-harness-style context budgeting/compression, OpenAI-compatible model gateway |
 | Frontend | Next.js 15, React 19, TypeScript, TanStack Query |
 | UI | Custom `@harness/ui` component library, light/dark themes, responsive layouts, i18n |
 | Deployment | Docker Compose, Docker, Nginx, Linux |
@@ -300,6 +328,10 @@ docker compose -f deploy/docker-compose.yml exec -T backend \
 # Process Outbox
 docker compose -f deploy/docker-compose.yml exec -T backend \
   python -m app.cli process-outbox
+
+# Backfill missing message vector embeddings
+docker compose -f deploy/docker-compose.yml exec -T backend \
+  python -m app.cli reindex-vectors
 ```
 
 ## Security Recommendations
